@@ -88,7 +88,7 @@ async def test_options_flow_opens_and_saves_without_assigning_config_entry(tmp_p
     assert result["type"] == "form"
     assert result["step_id"] == "user"
     defaults = result["data_schema"]({})
-    assert defaults == {**{platform: existing.get(platform, platform != "device_tracker") for platform in PLATFORMS if platform != "binary_sensor"},
+    assert defaults == {**{platform: existing.get(platform, platform != "device_tracker") for platform in PLATFORMS if platform not in ("binary_sensor", "text", "select")},  # no SSID staging for this AP type
                         "status_interval": 60, "clients_interval": 60, "firmware_interval": 21600, "firmware_notifications": True, "tracked_clients": [], "disconnect_grace_period": 180}
 
     submitted = {"sensor": True, "switch": False, "binary_sensor": False}
@@ -182,9 +182,12 @@ async def test_read_only_options_hide_unsupported_controls(tmp_path, family):
     flow.handler = entry.entry_id
     result = await flow.async_step_init()
     fields = result["data_schema"]({})
-    assert not {"binary_sensor", "update", "firmware_notifications", "firmware_interval"} & fields.keys()
-    assert ("switch" in fields) is (family == "wax214")
-    assert ("button" in fields) is (family == "wax214")
+    hidden = {"binary_sensor", "button", "switch", "text", "select", "update", "firmware_notifications", "firmware_interval"}
+    if family == "wax214":
+        # The original WAX214 supports a restart button, switches (LEDs, SSIDs), SSID name boxes and power scales, nothing else.
+        assert {"button", "switch", "text", "select"} <= fields.keys()
+        hidden -= {"button", "switch", "text", "select"}
+    assert not hidden & fields.keys()
     assert {"sensor", "device_tracker", "clients_interval", "status_interval"} <= fields.keys()
     saved = await flow.async_step_user({**fields, "status_interval": 600, "clients_interval": 600})
     assert saved["type"] == "create_entry"

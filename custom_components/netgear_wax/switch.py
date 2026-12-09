@@ -11,8 +11,9 @@ from homeassistant.components.switch import SwitchEntity
 from custom_components.netgear_wax import NetgearDataUpdateCoordinator, Ssid
 
 from .const import DOMAIN, CONNECTIVITY_DEVICE_CLASS, WIFI_ICON
-from .entity import NetgearBaseEntity
+from .entity import NetgearBaseEntity, StagedSettingEntity
 from .wax_metrics import LED_NAMES
+from .wax_ssid import BAND_NAMES, BANDS
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
@@ -34,6 +35,16 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
 
     if getattr(coordinator.client, "supports_led_control", False):
         switches.extend(NetgearLedSwitch(coordinator, entry, led) for led in LED_NAMES)
+
+    if getattr(coordinator.client, "supports_ssid_staging", False):
+        try:
+            slots = await coordinator.client.async_ssid_config()
+        except (aiohttp.ClientError, ValueError, TimeoutError):
+            # The other switches must not depend on this optional read; a reload retries it.
+            _LOGGER.debug("The SSID profiles could not be read, so no SSID switches were created")
+            slots = {}
+        switches.extend(NetgearSsidStagingSwitch(coordinator, entry, number, band) for number in slots for band in BANDS)
+        switches.extend(NetgearSsidHiddenSwitch(coordinator, entry, number) for number in slots)
 
     if switches:
         async_add_devices(switches)
@@ -90,6 +101,97 @@ class NetgearLedSwitch(NetgearBaseEntity, SwitchEntity):
         except (aiohttp.ClientError, ValueError, TimeoutError) as error:
             raise HomeAssistantError("LED change could not be confirmed; check the access point before retrying") from error
         self.async_write_ha_state()
+
+
+class NetgearSsidStagingSwitch(StagedSettingEntity, NetgearBaseEntity, SwitchEntity):
+    """One SSID profile on one band. Changing it only STAGES the change on the access point.
+
+    Nothing goes live until the pending changes are applied (see the Repairs issue), so several
+    changes cost one Wi-Fi restart. The state shown is the configured one, staged values included;
+    the ``running`` attribute is what the radios are doing now. Disabled by default.
+    """
+
+    _attr_icon = WIFI_ICON
+
+    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, number: int, band: str):
+        NetgearBaseEntity.__init__(self, coordinator, config_entry)
+        SwitchEntity.__init__(self)
+        self._number = number
+        self._band = band
+        self._attr_name = f"{coordinator.get_device_name()} SSID {number} {BAND_NAMES[band]}"
+
+    @property
+    def unique_id(self):
+        """Return a unique ID for this profile and band of this access point."""
+        return f"{self._coordinator.get_mac()}_ssid_{self._band}_{self._number}"
+
+    @property
+    def is_on(self):
+        """Whether the SSID is configured on this band (staged values included), None until read."""
+        slot = (getattr(self._coordinator.client, "ssid_config", None) or {}).get(self._number)
+        return None if slot is None else slot.bands[self._band]
+
+    @property
+    def extra_state_attributes(self):
+        """The running state, which differs from the switch while a change is waiting to be applied."""
+        attributes = super().extra_state_attributes
+        networks = (getattr(self._coordinator.client, "metrics", None) or {}).get("networks")
+        if networks is not None:
+            attributes["running"] = f"wifi{self._band}_ssid_{self._number}" in networks
+        return attributes
+
+    async def async_turn_on(self, **kwargs):  # pylint: disable=unused-argument
+        """Stage switching the SSID on."""
+        await self._set(True)
+
+    async def async_turn_off(self, **kwargs):  # pylint: disable=unused-argument
+        """Stage switching the SSID off."""
+        await self._set(False)
+
+    async def _set(self, on: bool):
+        """Stage the change, serialized with refreshes; the client checks the access point's own list."""
+        await self._stage(self._coordinator.client.async_stage_ssid, self._number, self._band, on)
+
+
+class NetgearSsidHiddenSwitch(StagedSettingEntity, NetgearBaseEntity, SwitchEntity):
+    """Whether one SSID profile's network name is hidden (on = hidden). Changing it only STAGES the change.
+
+    Nothing goes live until the pending changes are applied (see the Repairs issue). The setting
+    applies to both bands of the profile. Disabled by default.
+    """
+
+    _attr_icon = "mdi:eye-off"
+
+    def _tracking(self):
+        return [("ssids",), ("pending",), ("hidden", self._number)]  # only this profile's hidden state is read
+
+    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, number: int):
+        NetgearBaseEntity.__init__(self, coordinator, config_entry)
+        SwitchEntity.__init__(self)
+        self._number = number
+        self._attr_name = f"{coordinator.get_device_name()} SSID {number} hidden"
+
+    @property
+    def unique_id(self):
+        """Return a unique ID for this profile's hidden flag on this access point."""
+        return f"{self._coordinator.get_mac()}_ssid_hidden_{self._number}"
+
+    @property
+    def is_on(self):
+        """Whether the name is hidden (staged values included), None until the AP has been read."""
+        return (getattr(self._coordinator.client, "hidden", None) or {}).get(self._number)
+
+    async def async_turn_on(self, **kwargs):  # pylint: disable=unused-argument
+        """Stage hiding the network name."""
+        await self._set(True)
+
+    async def async_turn_off(self, **kwargs):  # pylint: disable=unused-argument
+        """Stage showing the network name."""
+        await self._set(False)
+
+    async def _set(self, hidden: bool):
+        """Stage the change, serialized with refreshes; the client checks the access point's own list."""
+        await self._stage(self._coordinator.client.async_stage_ssid_hidden, self._number, hidden)
 
 
 class NetgearSsidBinarySwitch(NetgearBaseEntity, SwitchEntity):
