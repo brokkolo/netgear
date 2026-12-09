@@ -11,6 +11,9 @@ from .const import (
     DOMAIN, DEVICES_ICON, UPDATE_ICON, CHART_DONUT_ICON, ROUTER_NETWORK_ICON, LAN_ICON,
 )
 from .entity import NetgearBaseEntity
+from .wax_pending import describe_changes
+from .wax_ssid import names_for
+
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
@@ -30,6 +33,9 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
 
     if getattr(coordinator.client, "supports_metrics", False):
         sensors.extend(_metric_sensors(coordinator, entry))
+
+    if getattr(coordinator.client, "supports_pending_changes", False):
+        sensors.append(NetgearPendingChangesSensor(coordinator, entry))
 
     stats = coordinator.get_stats()
     if stats is not None:
@@ -395,3 +401,50 @@ class NetgearUptimeSensor(NetgearSensor):
     @property
     def native_value(self):
         return self._coordinator._state.uptime_seconds
+
+
+class NetgearPendingChangesSensor(NetgearBaseEntity, SensorEntity):
+    """How many changes are staged on the access point and not applied yet.
+
+    Disabled by default. The Repairs issue that offers to review and apply them does not depend on this
+    sensor: it is raised while this sensor or any staging entity is enabled (see ``pending_issues``).
+    """
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+    _attr_icon = "mdi:clock-alert-outline"
+
+    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry):
+        NetgearBaseEntity.__init__(self, coordinator, config_entry)
+        SensorEntity.__init__(self)
+        self._attr_name = f"{coordinator.get_device_name()} Pending changes"
+
+    @property
+    def unique_id(self):
+        """Return a unique ID for this sensor of this access point."""
+        return f"{self._coordinator.get_mac()}_pending_changes"
+
+    @property
+    def native_value(self):
+        """The number of staged changes, or None until the access point has been read."""
+        pending = getattr(self._coordinator.client, "pending", None)
+        return None if pending is None else describe_changes(pending)["count"]
+
+    @property
+    def extra_state_attributes(self):
+        """Plain-language list of the waiting changes. Never contains a secret."""
+        client = self._coordinator.client
+        waiting = bool(getattr(client, "inactive_commit", None))
+        pending = getattr(client, "pending", None)
+        if not pending:
+            return {"changes": [], "automatic": [], "saved_but_not_running": waiting}
+        described = describe_changes(pending, names_for(client))
+        return {"changes": described["lines"], "automatic": described["extras"], "saved_but_not_running": waiting}
+
+    async def async_added_to_hass(self) -> None:
+        """Start reading the staged changes while this sensor is enabled."""
+        await super().async_added_to_hass()
+        client = self._coordinator.client
+        client.track_pending()
+        self.async_on_remove(client.untrack_pending)
+        await self._coordinator.async_request_refresh()

@@ -29,6 +29,7 @@ from .client_wac104 import NetgearWac104Client
 from .client_wax220 import NetgearWax220Client
 from .client_wax214 import NetgearWax214Client, NetgearWax214V2Client
 from .client_wax import NetgearWaxClient, DeviceState, Ssid
+from .pending_issues import PendingChangeIssues
 
 from .const import (
     CONF_FIRMWARE_NOTIFICATIONS,
@@ -161,6 +162,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     coordinator.config_entry = entry
     entry.async_on_unload(coordinator.async_shutdown)
     hass.data[DOMAIN][entry.entry_id] = coordinator
+    if getattr(getattr(coordinator, "client", None), "supports_pending_changes", False) is True:
+        # The Repairs issues of staged changes belong to the access point, not to an optional entity.
+        issues = PendingChangeIssues(hass, entry, coordinator)
+        await issues.async_start()
+        entry.async_on_unload(issues.async_stop)
     if getattr(coordinator, "_presence_source", False) is True:
         coordinator._async_publish_presence(coordinator._client_source_reliable)
 

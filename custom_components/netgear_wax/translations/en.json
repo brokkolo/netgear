@@ -86,6 +86,8 @@
           "clients_interval": "Connected clients interval (seconds)",
           "firmware_interval": "Firmware check interval (seconds)",
           "button": "Reboot button enabled",
+          "text": "SSID name and password entities enabled",
+          "select": "Transmit power entities enabled",
           "firmware_notifications": "Firmware bell notifications enabled",
           "device_tracker": "Client presence tracking enabled",
           "tracked_clients": "Clients to track (select or enter MAC addresses)",
@@ -99,6 +101,81 @@
       "invalid_mac": "Enter valid client MAC addresses.",
       "no_clients_selected": "Select at least one client to enable tracking.",
       "already_tracked": "This client is already selected on another integration entry. Configure each client once; all APs contribute sightings."
+    }
+  },
+  "issues": {
+    "pending_changes": {
+      "title": "Changes are waiting on {name}",
+      "fix_flow": {
+        "step": {
+          "review": {
+            "title": "Changes waiting to be applied",
+            "description": "**{count} change(s)** are waiting on the access point and are not active yet (read at {read_at}).\n\n{note}\n\n**What will change**\n{changes}{extras_block}\n\n**Please note**\n{warnings}",
+            "menu_options": {
+              "apply": "Apply now",
+              "discard": "Discard",
+              "refresh": "Refresh (read the access point again)",
+              "cancel": "Cancel (leave them waiting)"
+            }
+          },
+          "apply": {
+            "title": "Apply these changes?",
+            "description": "**{count} change(s)**, read at {read_at}.\n\n**What will change**\n{changes}{extras_block}\n\n**Please note**\n{warnings}\n\nPress Submit to apply them now."
+          },
+          "discard": {
+            "title": "Discard these changes?",
+            "description": "**{count} change(s)**, read at {read_at}.\n\n**What will be thrown away**\n{changes}{extras_block}\n\nNothing will change on the access point."
+          }
+        },
+        "progress": {
+          "applying": "Applying the changes and restarting Wi-Fi.",
+          "activating": "Restarting Wi-Fi to start the saved changes."
+        },
+        "abort": {
+          "nothing_pending": "There are no pending changes any more.",
+          "cancelled": "Nothing was changed. The changes are still waiting.",
+          "read_failed": "The access point could not be read. Try again in a moment.",
+          "discard_failed": "The changes could not be discarded: {error}",
+          "apply_failed": "The changes could not be confirmed: {error}. Check the access point before trying again.",
+          "activate_failed": "The changes could not be started: {error}. Check the access point before trying again."
+        }
+      },
+      "description": "{count} change(s) staged on {name} have not been applied yet. Open this issue to review and apply or discard them."
+    },
+    "committed_not_active": {
+      "title": "Saved changes are not running on {name}",
+      "description": "Changes were saved on {name}, but the Wi-Fi restart that switches them on did not complete. They are not active yet and would switch on at the next Wi-Fi restart or power cut. Open this issue to start them now.",
+      "fix_flow": {
+        "step": {
+          "review": {
+            "title": "Saved changes are not running",
+            "description": "Some changes were saved on the access point, but the restart that starts them did not complete, so it is still running the old settings. They would switch on by themselves at the next Wi-Fi restart or power cut.\n\n**Saved but not running**\n{changes}",
+            "menu_options": {
+              "activate": "Activate now (restart Wi-Fi)",
+              "dismiss": "They are already running (clear this reminder)",
+              "cancel": "Cancel (leave things as they are)"
+            }
+          },
+          "activate": {
+            "title": "Activate the saved changes?",
+            "description": "**These saved changes will start**\n{changes}\n\nThe access point restarts its Wi-Fi now: every client is disconnected. Press Submit to start them."
+          },
+          "dismiss": {
+            "title": "Clear this reminder?",
+            "description": "Use this only if you know the saved changes are already running. Nothing is sent to the access point."
+          }
+        },
+        "progress": {
+          "activating": "Restarting Wi-Fi to start the saved changes.",
+          "applying": "Applying the changes and restarting Wi-Fi."
+        },
+        "abort": {
+          "nothing_to_activate": "Nothing is waiting to be started.",
+          "cancelled": "Nothing was changed. The reminder stays.",
+          "activate_failed": "The changes could not be started: {error}. Check the access point before trying again.",
+          "apply_failed": "The changes could not be confirmed: {error}. Check the access point before trying again."
+        }
+      }
     }
   }
 }
