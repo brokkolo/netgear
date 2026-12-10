@@ -1,2 +1,25 @@
 # Describes the format for available Netgear services
 # https://developers.home-assistant.io/docs/dev_101_services/
+
+set_client_access:
+  target:
+    device:
+      integration: netgear_wax
+  fields:
+    mac_address:
+      required: true
+      example: "AA:BB:CC:DD:EE:FF"
+      selector:
+        text:
+    blocked:
+      required: true
+      default: true
+      selector:
+        boolean:
+    network:
+      default: main
+      selector:
+        select:
+          options:
+            - main
+            - guest

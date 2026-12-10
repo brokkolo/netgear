@@ -48,6 +48,10 @@ class FakeEax15:
         self.leds_posted = []
         self.guest_posts = []
         self.reboots = 0
+        self.acl = {"main": False, "guest": False}
+        self.deny = set()  # blocked MACs (upper case)
+        self.offline_blocked = {}  # MAC -> name, blocked clients that are not connected
+        self.access_posts = []
         self.logins = 0
         self.guest = {
             "24": dict(ap=False, bc=True, allow=False, sec="6", ssid="Guest_EXT", password="guest-pass-24"),
@@ -86,6 +90,13 @@ class FakeEax15:
         self._apply_due()
         return await handler(request)
 
+    def _wifi_list(self):
+        online = [dict(client, block="1" if client["mac"].upper() in self.deny else "0", action="0", vmac="",
+                       connType="wifi", deviceModel="unknown") for client in self.clients]
+        offline = [dict(ip="", mac=mac, name=name, block="1", channel="", signal="", rate="", vmac="", ifname="")
+                   for mac, name in self.offline_blocked.items()]
+        return online + offline
+
     # -- pages ------------------------------------------------------------------------------------------------
     def _guest_page(self):
         def slot_vars(slot, suffix, keys):
@@ -120,6 +131,9 @@ class FakeEax15:
         if name == "backUpSettings.htm":
             return ('<form id="resetForm" action="/admin.cgi?/login.html timestamp=9"><input type="hidden" name="submit_flag" value="factory"></form>'
                     '<form id="restartForm" action="/admin.cgi?/status.htm timestamp=9"><input type="hidden" name="submit_flag" value="reboot"></form>')
+        if name == "connectDevices.htm":
+            return ('<form id="connectDevicesForm" method="post" action="/admin.cgi?/connectDevices.htm timestamp=1986917747">'
+                    '<input type="hidden" name="submit_flag" value="wifi_devices"></form>')
         if name == "status.htm":
             return '<script>$.TS = "987654321";</script>'
         return None
@@ -153,9 +167,9 @@ class FakeEax15:
         if path == "update_dev.aspx":
             return self._json({"status": "1"})
         if path == "refresh_dev.aspx":
-            return self._json({"acl_on": "0", "acl_on_guest": "0",
+            return self._json({"acl_on": "1" if self.acl["main"] else "0", "acl_on_guest": "1" if self.acl["guest"] else "0",
                                "extender": [{"ip": "192.0.2.20", "mac": "00:11:22:33:44:04", "name": "Office&#45;home", "vmac": ""}],
-                               "extender_guest": [], "wired": [], "wifi": self.clients, "wifi_guest": []})
+                               "extender_guest": [], "wired": [], "wifi": self._wifi_list(), "wifi_guest": []})
         if path == "refresh_led_state.aspx":
             state = "255" if (self.reports_led and self.led_on) else ("0" if self.reports_led else "")
             return self._json({"led_state": state, "led_btn_state": "", "led_on": "", "led_light": "", "led_light3": ""})
@@ -191,6 +205,8 @@ class FakeEax15:
             self.leds_posted.append(fields)
             self.led_on = fields.get("hid_led_on") == "1"
             return self._json({"status": "1"})
+        if flag == "wifi_devices":
+            return self._access_post(fields)
         if flag == "reboot":
             self.reboots += 1
             self.session = None
@@ -221,3 +237,25 @@ class FakeEax15:
                                  sec=fields[sec], ssid=fields[ssid], password=fields[pwd])
         self._pending_guest = (self.now + self.apply_wait, updates)
         return self._json({"status": "1", "wait": str(self.apply_wait)})
+
+    def _access_post(self, fields):
+        """Save the deny list like the stock page: the whole list, one 'flag MAC name' entry per known client."""
+        self.access_posts.append(fields)
+        expected = self._wifi_list()
+        if not self.acl["main"]:
+            return self._json({"status": "0", "msg": "access control is off"})
+        if fields.get("devTotalNum") != str(len(expected)) or "devTotalNumGuest" not in fields:
+            return self._json({"status": "0", "msg": "list size mismatch"})
+        if fields.get("accessCtrlToggle") != "1" or fields.get("access_control") != "1":
+            return self._json({"status": "0", "msg": "access control flags inconsistent"})
+        deny, offline = set(), {}
+        for index, entry in enumerate(expected):
+            parts = fields.get(f"wifiNewItem{index}", "").split(" ", 2)
+            if len(parts) != 3 or parts[0] not in ("0", "1") or parts[1] != entry["mac"].upper():
+                return self._json({"status": "0", "msg": f"entry {index} does not match the list"})
+            if parts[0] == "1":
+                deny.add(parts[1])
+                if not entry["ip"] or entry["ip"] == "":
+                    offline[parts[1]] = parts[2]
+        self.deny, self.offline_blocked = deny, offline
+        return self._json({"status": "1", "wait": "2"})

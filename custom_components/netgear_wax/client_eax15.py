@@ -21,6 +21,7 @@ from yarl import URL
 from .client import DeviceState, NetgearAuthenticationError, NetgearClient, WirelessClient
 from .client_names import normalize_mac
 from .client_wax220 import NetgearSessionBusyError
+from .eax15_access import AccessFormError, build_post as build_access_post, is_blocked
 from .eax15_guest import BAND_SLOTS, GuestFormError, build_post, guest_enabled, parse_page
 
 _LOGGER = logging.getLogger(__name__)
@@ -120,6 +121,7 @@ class NetgearEax15Client(NetgearClient):
     supports_led_control = True
     led_names = ("status",)
     supports_guest_control = True
+    supports_client_access = True
     guest_bands = tuple(BAND_SLOTS)
 
     def __init__(self, username, password, address, port, session):
@@ -430,6 +432,35 @@ class NetgearEax15Client(NetgearClient):
             except (aiohttp.ClientError, ValueError, TimeoutError):
                 await asyncio.sleep(3)
         raise ValueError("EAX15 guest network change could not be confirmed; check the extender")
+
+    async def async_set_client_blocked(self, mac, blocked, network="main"):
+        """Put one client on, or take it off, the extender's block list. Access control itself is never changed."""
+        await self._authenticated_read(lambda: self._write_access(mac, bool(blocked), network))
+
+    async def _write_access(self, mac, blocked, network):
+        action = _Form(await self._request("/connectDevices.htm"), "connectDevicesForm").action
+        devices = await self._read_devices()
+        try:
+            pairs, _ = build_access_post(devices, mac, blocked, network)
+        except AccessFormError as error:
+            raise ValueError(str(error)) from error
+        if pairs is None:
+            return  # already as requested: nothing to write
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("EAX15 access list has duplicate entries")
+        result = json.loads(await self._request(action, data=fields))
+        if not isinstance(result, dict) or str(result.get("status")) != "1":
+            raise ValueError("EAX15 did not accept the access control change")
+        await asyncio.sleep(min(_number(result.get("wait")) or 0, 30))
+        for attempt in range(10):
+            try:
+                if is_blocked(await self._read_devices(), mac, network) == blocked:
+                    return
+                break
+            except (aiohttp.ClientError, ValueError, TimeoutError):
+                await asyncio.sleep(3)
+        raise ValueError("EAX15 access control change could not be confirmed; check the extender")
 
     async def async_enable_ssid(self, ssids, enable):
         raise NotImplementedError("EAX15 SSID controls are not supported")
