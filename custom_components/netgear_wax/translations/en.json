@@ -209,6 +209,24 @@
           "description": "The extender's main or guest network."
         }
       }
+    },
+    "set_guest_wifi": {
+      "name": "Change guest Wi-Fi name or passphrase",
+      "description": "Changes the name and/or passphrase of one band's guest network on an extender. Guests connected to that band have to rejoin. The guest name must differ from the main network names.",
+      "fields": {
+        "band": {
+          "name": "Band",
+          "description": "The band whose guest network is changed."
+        },
+        "name": {
+          "name": "Guest network name",
+          "description": "The new name: 1 to 32 printable ASCII characters, without backslash, quote, backtick or angle brackets."
+        },
+        "password": {
+          "name": "Passphrase",
+          "description": "The new WPA passphrase: 8 to 63 printable ASCII characters, same restrictions. It is not stored or logged by this integration."
+        }
+      }
     }
   }
 }

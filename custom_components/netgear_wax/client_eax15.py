@@ -23,7 +23,7 @@ from .client import DeviceState, NetgearAuthenticationError, NetgearClient, Wire
 from .client_names import normalize_mac
 from .client_wax220 import NetgearSessionBusyError
 from .eax15_access import AccessFormError, build_post as build_access_post, build_toggle_post, is_blocked
-from .eax15_guest import BAND_SLOTS, GuestFormError, build_post, guest_enabled, parse_page
+from .eax15_guest import BAND_SLOTS, SLOTS, GuestFormError, build_post, guest_enabled, parse_page
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -415,12 +415,22 @@ class NetgearEax15Client(NetgearClient):
         """Switch one band's guest network; the stock page's whole guest form is re-saved with only that flag changed."""
         await self._authenticated_read(lambda: self._write_guest(band, bool(on)))
 
-    async def _write_guest(self, band, on):
+    async def async_set_guest_wifi(self, band, ssid=None, password=None):
+        """Change one band's guest network name and/or passphrase; connected guests have to rejoin."""
+        if ssid is None and password is None:
+            raise ValueError("Give a new guest name, a new passphrase, or both")
+        await self._authenticated_read(lambda: self._write_guest(band, None, ssid, password))
+
+    async def _write_guest(self, band, on, ssid=None, password=None):
         try:
             action, values = parse_page(await self._request("/guestNetwork.htm"))
-            if guest_enabled(values)[band] == on:
+            names = SLOTS[BAND_SLOTS[band]]["vars"] if band in BAND_SLOTS else {}
+            current = {"ssid": values.get(names.get("ssid", ""), None), "password": values.get(names.get("password", ""), None)}
+            if ((on is None or guest_enabled(values)[band] == on) and (ssid is None or current["ssid"] == ssid)
+                    and (password is None or current["password"] == password)):
                 return  # already as requested: nothing to write
-            pairs = build_post(values, band, on)
+            pairs = build_post(values, band, on, ssid, password,
+                               reserved=[name for name, _ in self._ssids.values() if name])
         except GuestFormError as error:
             raise ValueError(str(error)) from error
         fields = dict(pairs)
@@ -433,13 +443,23 @@ class NetgearEax15Client(NetgearClient):
         await asyncio.sleep(min(_number(result.get("wait")) or 0, 30))
         for attempt in range(10):
             try:
-                await self._read_status()
-                if self.metrics["radios"][band]["guest_enabled"] == on:
+                if await self._guest_confirmed(band, on, ssid, password):
                     return
                 await asyncio.sleep(3)  # not applied yet: look again before giving up
             except (aiohttp.ClientError, ValueError, TimeoutError):
                 await asyncio.sleep(3)
         raise ValueError("EAX15 guest network change could not be confirmed; check the extender")
+
+    async def _guest_confirmed(self, band, on, ssid, password):
+        await self._read_status()
+        if on is not None and self.metrics["radios"][band]["guest_enabled"] != on:
+            return False
+        if ssid is None and password is None:
+            return True
+        _, values = parse_page(await self._request("/guestNetwork.htm"))
+        names = SLOTS[BAND_SLOTS[band]]["vars"]
+        return ((ssid is None or values.get(names["ssid"]) == ssid)
+                and (password is None or values.get(names["password"]) == password))
 
     async def async_set_client_blocked(self, mac, blocked, network="main"):
         """Put one client on, or take it off, the extender's block list. Access control itself is never changed."""

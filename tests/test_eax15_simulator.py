@@ -181,3 +181,26 @@ async def test_a_guest_switch_asks_for_a_refresh_after_a_change(sim):
     assert sim.guest["5g"]["ap"] is True
     coordinator.async_request_refresh.assert_awaited_once()
     guest.async_write_ha_state.assert_called_once()
+
+
+async def test_guest_name_and_passphrase_change_through_the_real_form(sim):
+    client = client_for(sim)
+    with sleep_advancing(sim):
+        await client.async_get_state()
+        await client.async_set_guest_wifi("2.4GHz", "Visitors", "brand-new-pass")
+        assert sim.guest["24"]["ssid"] == "Visitors" and sim.guest["24"]["password"] == "brand-new-pass"
+        assert sim.guest["5g"]["ssid"] == "Guest_5GEXT" and sim.guest["24"]["ap"] is False  # nothing else moved
+        before = len(sim.guest_posts)
+        await client.async_set_guest_wifi("2.4GHz", "Visitors", "brand-new-pass")
+    assert len(sim.guest_posts) == before  # already as requested: no write
+
+
+async def test_guest_change_needs_something_to_change_and_refuses_main_names(sim):
+    client = client_for(sim)
+    with sleep_advancing(sim):
+        await client.async_get_state()
+        with pytest.raises(ValueError, match="Give a new"):
+            await client.async_set_guest_wifi("2.4GHz")
+        with pytest.raises(ValueError, match="differ"):
+            await client.async_set_guest_wifi("2.4GHz", "Office")  # a main network name in the simulator
+    assert sim.guest_posts == []

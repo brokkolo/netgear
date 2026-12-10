@@ -286,3 +286,24 @@ async def test_a_failed_change_becomes_a_clear_error_and_no_refresh():
     with patch.object(services.dr, "async_get", return_value=registry), pytest.raises(HomeAssistantError, match="Access control is off"):
         await services.async_set_client_access(hass, call())
     coordinator.async_request_refresh.assert_not_awaited()
+
+
+async def test_the_guest_wifi_service_changes_one_band_and_refreshes():
+    client = SimpleNamespace(supports_guest_control=True, async_set_guest_wifi=AsyncMock())
+    hass, coordinator, registry = make_hass(client)
+    with patch.object(services.dr, "async_get", return_value=registry):
+        await services.async_set_guest_wifi(hass, SimpleNamespace(data={"device_id": ["device-1"], "band": "5GHz", "name": "Visitors"}))
+    client.async_set_guest_wifi.assert_awaited_once_with("5GHz", "Visitors", None)
+    coordinator.async_request_refresh.assert_awaited_once()
+
+
+async def test_the_guest_wifi_service_refuses_other_devices_and_hides_the_passphrase_in_errors():
+    other = SimpleNamespace(supports_guest_control=False)
+    hass, _, registry = make_hass(other)
+    with patch.object(services.dr, "async_get", return_value=registry), pytest.raises(ServiceValidationError):
+        await services.async_set_guest_wifi(hass, SimpleNamespace(data={"device_id": ["device-1"], "band": "5GHz", "password": "secret-pass-1"}))
+    client = SimpleNamespace(supports_guest_control=True, async_set_guest_wifi=AsyncMock(side_effect=ValueError("not accepted")))
+    hass, _, registry = make_hass(client)
+    with patch.object(services.dr, "async_get", return_value=registry), pytest.raises(HomeAssistantError) as error:
+        await services.async_set_guest_wifi(hass, SimpleNamespace(data={"device_id": ["device-1"], "band": "5GHz", "password": "secret-pass-1"}))
+    assert "secret-pass-1" not in str(error.value)

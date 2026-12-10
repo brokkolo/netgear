@@ -203,3 +203,45 @@ async def test_guest_switches_exist_per_band_off_by_default_and_follow_the_statu
     assert set(guest) == {"EAX15 2.4GHz guest Wi-Fi", "EAX15 5GHz guest Wi-Fi"}
     assert guest["EAX15 2.4GHz guest Wi-Fi"].is_on is True and guest["EAX15 5GHz guest Wi-Fi"].is_on is False
     assert not any(entity.entity_registry_enabled_default for entity in guest.values())
+
+
+# --- changing the name and passphrase ----------------------------------------------------------------------------
+
+def test_a_new_name_and_passphrase_replace_only_that_band_and_keep_the_flags():
+    _, values = parse_page(page())
+    post = dict(build_post(values, "2.4GHz", None, "Visitors", "new-pass-word"))
+    assert post["wifi2GHzSSID"] == post["ssid"] == "Visitors"
+    assert post["wifi2GHzPassword"] == post["passphrase"] == post["verify_pwd"] == "new-pass-word"
+    assert post["wifi5GHzSSID"] == "Guest_EXT5" and post["wifi5GHzPassword"] == "guestpass"
+    assert post["wifiAPMode"] == "1" and post["wifiAPMode5g"] == "1"  # on/off untouched
+    assert [name for name, _ in build_post(values, "2.4GHz", None, "Visitors")] == STOCK_NAMES
+
+
+def test_the_name_is_shared_with_the_second_5ghz_slot_like_the_stock_page_does():
+    _, values = parse_page(page())
+    post = dict(build_post(values, "5GHz", None, "Visitors5"))
+    assert post["wifi5GHzSSID"] == post["wifi5GHzSSID2"] == post["ssid_5g2"] == "Visitors5"
+
+
+@pytest.mark.parametrize("ssid,password", [
+    ("", None), ("x" * 33, None), ('a"b', None), ("a\\b", None), ("a`b", None), ("a<b", None), ("café", None), (" lead", None),
+    (None, "short"), (None, "x" * 64), (None, 'pass"word1'), (None, "päss-word-1"), (None, "trailing-space "),
+])
+def test_names_and_passphrases_the_stock_page_would_mangle_are_refused(ssid, password):
+    _, values = parse_page(page())
+    with pytest.raises(GuestFormError):
+        build_post(values, "2.4GHz", None, ssid, password)
+
+
+def test_a_guest_name_equal_to_a_main_network_name_is_refused():
+    _, values = parse_page(page(extra='var SSID_wifi = "Home", SSID5g_wifi = "Home5";'))
+    with pytest.raises(GuestFormError, match="differ"):
+        build_post(values, "2.4GHz", None, "Home5")
+    with pytest.raises(GuestFormError, match="differ"):
+        build_post(values, "2.4GHz", None, "Other", reserved=("Other",))
+
+
+def test_an_open_guest_network_is_not_given_a_name_or_passphrase_change():
+    _, values = parse_page(page(sec="1"))
+    with pytest.raises(GuestFormError, match="WPA2/WPA3"):
+        build_post(values, "2.4GHz", None, "Visitors")

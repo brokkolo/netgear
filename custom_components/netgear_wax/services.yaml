@@ -23,3 +23,24 @@ set_client_access:
           options:
             - main
             - guest
+
+set_guest_wifi:
+  target:
+    device:
+      integration: netgear_wax
+  fields:
+    band:
+      required: true
+      selector:
+        select:
+          options:
+            - 2.4GHz
+            - 5GHz
+    name:
+      example: "Guest"
+      selector:
+        text:
+    password:
+      selector:
+        text:
+          type: password
