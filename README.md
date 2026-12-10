@@ -1,6 +1,6 @@
 # Home Assistant Netgear Integration
 
-The `Netgear` [Home Assistant](https://www.home-assistant.io) integration is a completely local (no cloud) integration that allows you to integrate your Netgear WAX access points into Home Assistant. Today this integration supports the WAX device models but is coded to make it easy to add other devices in the future.
+The `Netgear` [Home Assistant](https://www.home-assistant.io) integration is a completely local (no cloud) integration that allows you to integrate your Netgear WAX access points into Home Assistant. Today this integration supports the WAX device models, and is coded to make it easy to add other devices. Some other models have their own adapters, described below: the WAC104, the WAX214 and WAX220, and the EAX15 range extender. The EAX15 is not a WAX access point: it has a different web interface, allows one administrator session at a time and offers a different set of controls (see [Experimental EAX15 extender support](#experimental-eax15-extender-support)).
 
 Supports turning on WI-FI SSIDs. This is particular useful if you want to automate turning on your guest WI-FI network.
 
