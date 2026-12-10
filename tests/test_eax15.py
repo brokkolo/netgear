@@ -91,6 +91,7 @@ async def test_login_posts_base64_credentials_without_taking_over_a_session():
     assert str(call.args[0]) == "http://192.0.2.20/admin.cgi?/start.htm%20timestamp=123456"
     body = call.kwargs["data"]
     assert "submit_flag=login" in body and "multiLogin" not in body
+    assert "hid_remember_me=off" in body  # the stock page never sends it empty
     assert "email=YWRtaW4%3D" in body  # base64("admin")
     assert "private-password" not in body
     assert call.kwargs["allow_redirects"] is False

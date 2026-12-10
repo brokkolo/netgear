@@ -130,13 +130,14 @@ class NetgearEax15Client(NetgearClient):
         # No multiLogin flag: a second administrator is reported, not evicted.
         result = json.loads(await self._request(target, data={
             "submit_flag": "login", "email": encode(self._username), "password": encode(self._password),
-            "hid_remember_me": "",
+            "hid_remember_me": "off",
         }, login=True))
         if not isinstance(result, dict):
             raise ValueError("Unexpected EAX15 login response")
         if "confirm" in result:
             raise NetgearSessionBusyError("EAX15 already has an administrator session; log out of its web UI")
         if str(result.get("status")) != "1":
+            _LOGGER.debug("EAX15 login refused: status=%s message=%s", result.get("status"), _text(result.get("msg")))
             raise NetgearAuthenticationError("EAX15 rejected credentials")
         self._logged_in = True
 
