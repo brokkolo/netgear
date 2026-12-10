@@ -105,7 +105,7 @@
   },
   "issues": {
     "pending_changes": {
-      "title": "Changes are waiting on {name}",
+      "title": "{count} change(s) waiting to be applied on {name}",
       "fix_flow": {
         "step": {
           "review": {
@@ -139,12 +139,10 @@
           "apply_failed": "The changes could not be confirmed: {error}. Check the access point before trying again.",
           "activate_failed": "The changes could not be started: {error}. Check the access point before trying again."
         }
-      },
-      "description": "{count} change(s) staged on {name} have not been applied yet. Open this issue to review and apply or discard them."
+      }
     },
     "committed_not_active": {
       "title": "Saved changes are not running on {name}",
-      "description": "Changes were saved on {name}, but the Wi-Fi restart that switches them on did not complete. They are not active yet and would switch on at the next Wi-Fi restart or power cut. Open this issue to start them now.",
       "fix_flow": {
         "step": {
           "review": {
