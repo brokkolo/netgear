@@ -366,7 +366,7 @@ async def test_led_switch_uses_the_clients_own_led_and_shows_an_assumed_state():
     hass = SimpleNamespace(data={DOMAIN: {"entry": coordinator}})
     added = []
     await switch_platform.async_setup_entry(hass, SimpleNamespace(entry_id="entry"), added.extend)
-    (led,) = added
+    (led,) = [entity for entity in added if entity.unique_id.endswith("_led_status")]
     assert led._attr_name == "EAX15 Status LED" and led.unique_id == "00:11:22:33:44:04_led_status"
     assert led.assumed_state is True and led.is_on is None and not led.entity_registry_enabled_default
 

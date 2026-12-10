@@ -38,6 +38,9 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
             NetgearLedSwitch(coordinator, entry, led) for led in getattr(coordinator.client, "led_names", LED_NAMES)
         )
 
+    if getattr(coordinator.client, "supports_guest_control", False):
+        switches.extend(NetgearGuestSwitch(coordinator, entry, band) for band in coordinator.client.guest_bands)
+
     if getattr(coordinator.client, "supports_ssid_staging", False):
         try:
             slots = await coordinator.client.async_ssid_config()
@@ -107,6 +110,47 @@ class NetgearLedSwitch(NetgearBaseEntity, SwitchEntity):
                 await self._coordinator.client.async_set_led(self._led, on)
         except (aiohttp.ClientError, ValueError, TimeoutError) as error:
             raise HomeAssistantError("LED change could not be confirmed; check the access point before retrying") from error
+        self.async_write_ha_state()
+
+
+class NetgearGuestSwitch(NetgearBaseEntity, SwitchEntity):
+    """The guest Wi-Fi of one band of an extender. Changing it re-saves the guest settings and takes a moment.
+
+    Disabled by default. It refuses to switch on a guest network that has no WPA2/WPA3 security.
+    """
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_entity_registry_enabled_default = False
+    _attr_icon = "mdi:wifi-star"
+
+    def __init__(self, coordinator: NetgearDataUpdateCoordinator, config_entry, band: str):
+        NetgearBaseEntity.__init__(self, coordinator, config_entry)
+        SwitchEntity.__init__(self)
+        self._band = band
+        self._attr_name = f"{coordinator.get_device_name()} {band} guest Wi-Fi"
+
+    @property
+    def unique_id(self):
+        return f"{self._coordinator.get_mac()}_guest_wifi_{self._band}"
+
+    @property
+    def is_on(self):
+        metrics = getattr(self._coordinator.client, "metrics", None) or {}
+        value = ((metrics.get("radios") or {}).get(self._band) or {}).get("guest_enabled")
+        return value if isinstance(value, bool) else None
+
+    async def async_turn_on(self, **kwargs):  # pylint: disable=unused-argument
+        await self._set(True)
+
+    async def async_turn_off(self, **kwargs):  # pylint: disable=unused-argument
+        await self._set(False)
+
+    async def _set(self, on: bool):
+        try:
+            async with self._coordinator._update_lock:
+                await self._coordinator.client.async_set_guest(self._band, on)
+        except (aiohttp.ClientError, ValueError, TimeoutError) as error:
+            raise HomeAssistantError(f"Guest network change failed: {error}") from error
         self.async_write_ha_state()
 
 

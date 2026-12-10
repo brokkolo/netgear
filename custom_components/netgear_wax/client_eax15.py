@@ -6,6 +6,7 @@ the stock pages use themselves (``refresh_status.aspx``, ``refresh_dev.aspx``).
 Nothing here writes to the extender except signing in and out.
 """
 
+import asyncio
 import base64
 import json
 import logging
@@ -20,6 +21,7 @@ from yarl import URL
 from .client import DeviceState, NetgearAuthenticationError, NetgearClient, WirelessClient
 from .client_names import normalize_mac
 from .client_wax220 import NetgearSessionBusyError
+from .eax15_guest import BAND_SLOTS, GuestFormError, build_post, guest_enabled, parse_page
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -117,6 +119,8 @@ class NetgearEax15Client(NetgearClient):
     supports_extender_metrics = True
     supports_led_control = True
     led_names = ("status",)
+    supports_guest_control = True
+    guest_bands = tuple(BAND_SLOTS)
 
     def __init__(self, username, password, address, port, session):
         self._username = username
@@ -394,6 +398,36 @@ class NetgearEax15Client(NetgearClient):
         result = json.loads(await self._request(form.action, data=fields))
         if not isinstance(result, dict) or str(result.get("status")) != "1":
             raise ValueError("EAX15 did not accept the LED change")
+
+    async def async_set_guest(self, band, on):
+        """Switch one band's guest network; the stock page's whole guest form is re-saved with only that flag changed."""
+        await self._authenticated_read(lambda: self._write_guest(band, bool(on)))
+
+    async def _write_guest(self, band, on):
+        try:
+            action, values = parse_page(await self._request("/guestNetwork.htm"))
+            if guest_enabled(values)[band] == on:
+                return  # already as requested: nothing to write
+            pairs = build_post(values, band, on)
+        except GuestFormError as error:
+            raise ValueError(str(error)) from error
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("EAX15 guest form has duplicate field names")
+        result = json.loads(await self._request(action, data=fields))
+        if not isinstance(result, dict) or str(result.get("status")) != "1":
+            raise ValueError("EAX15 did not accept the guest network change")
+        # The extender applies the change for a while; confirm what it ended up with.
+        await asyncio.sleep(min(_number(result.get("wait")) or 0, 30))
+        for attempt in range(10):
+            try:
+                await self._read_status()
+                if self.metrics["radios"][band]["guest_enabled"] == on:
+                    return
+                break
+            except (aiohttp.ClientError, ValueError, TimeoutError):
+                await asyncio.sleep(3)
+        raise ValueError("EAX15 guest network change could not be confirmed; check the extender")
 
     async def async_enable_ssid(self, ssids, enable):
         raise NotImplementedError("EAX15 SSID controls are not supported")
