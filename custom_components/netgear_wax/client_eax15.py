@@ -1,9 +1,10 @@
-"""Read-only EAX15 (AX1800 WiFi mesh extender) management adapter.
+"""EAX15 (AX1800 WiFi mesh extender) management adapter.
 
 The extender serves a small HTTP-only UI.  Sign-in is a form POST with a
 base64-encoded user name and password; data is read from JSON endpoints that
 the stock pages use themselves (``refresh_status.aspx``, ``refresh_dev.aspx``).
-Nothing here writes to the extender except signing in and out.
+Settings are changed only by re-posting the stock pages' own forms (LED, guest network, access control,
+restart), each from values just read from the extender, and each confirmed afterwards where the extender allows.
 """
 
 import asyncio
@@ -107,7 +108,7 @@ class _Form(HTMLParser):
 
 
 class NetgearEax15Client(NetgearClient):
-    """Read the stock HTTP UI of an EAX15; no settings are changed."""
+    """Read and change the EAX15 through its stock HTTP UI."""
 
     model_name = "EAX15"
 
@@ -378,7 +379,7 @@ class NetgearEax15Client(NetgearClient):
         """Read the LED state after a command; a failure or an empty answer keeps the commanded state."""
         try:
             result = await self._json("/refresh_led_state.aspx")
-        except (aiohttp.ClientError, ValueError, TimeoutError):
+        except (_SessionExpired, aiohttp.ClientError, ValueError, TimeoutError):
             _LOGGER.debug("Optional EAX15 LED read failed", exc_info=True)
             return
         raw = {key: result.get(key) for key in ("led_state", "led_btn_state", "led_on", "led_light", "led_light3")}
@@ -435,7 +436,7 @@ class NetgearEax15Client(NetgearClient):
                 await self._read_status()
                 if self.metrics["radios"][band]["guest_enabled"] == on:
                     return
-                break
+                await asyncio.sleep(3)  # not applied yet: look again before giving up
             except (aiohttp.ClientError, ValueError, TimeoutError):
                 await asyncio.sleep(3)
         raise ValueError("EAX15 guest network change could not be confirmed; check the extender")
@@ -464,7 +465,7 @@ class NetgearEax15Client(NetgearClient):
             try:
                 if is_blocked(await self._read_devices(), mac, network) == blocked:
                     return
-                break
+                await asyncio.sleep(3)  # not applied yet: look again before giving up
             except (aiohttp.ClientError, ValueError, TimeoutError):
                 await asyncio.sleep(3)
         raise ValueError("EAX15 access control change could not be confirmed; check the extender")
@@ -496,7 +497,7 @@ class NetgearEax15Client(NetgearClient):
                 if (str(after.get(key)) == "1") == on:
                     self.metrics["access_control"][network] = on
                     return
-                break
+                await asyncio.sleep(3)  # not applied yet: look again before giving up
             except (aiohttp.ClientError, ValueError, TimeoutError):
                 await asyncio.sleep(3)
         raise ValueError("EAX15 access control change could not be confirmed; check the extender")
