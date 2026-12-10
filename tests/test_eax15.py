@@ -184,9 +184,9 @@ async def test_logout_posts_the_page_timestamp_and_clears_the_session():
     assert not client._logged_in and not client._cookies
 
 
-async def test_writes_are_not_supported():
+async def test_ssid_and_firmware_controls_are_not_supported():
     client = make_client()
-    assert not (client.supports_ssid_control or client.supports_reboot or client.supports_firmware)
+    assert not (client.supports_ssid_control or client.supports_firmware)
     with pytest.raises(NotImplementedError):
         await client.async_enable_ssid([], True)
 
@@ -218,10 +218,12 @@ async def test_uplink_and_client_metrics_per_band():
     client = make_client([LOGIN_PAGE, status, UPDATE_OK, DEVICES, UPDATE_OK, DEVICES], [{"status": "1"}])
     await client.async_get_state()
     await client.async_get_wireless_clients([])
-    assert client.metrics["radios"] == {
+    wanted = {
         "2.4GHz": {"uplink_rate": 34.4, "uplink_channel": 11, "clients": 2},
         "5GHz": {"uplink_rate": 204, "uplink_channel": 128, "clients": 1},
     }
+    for band, values in wanted.items():
+        assert values.items() <= client.metrics["radios"][band].items()
 
 
 async def test_extender_sensors_exist_and_are_off_by_default():
@@ -238,7 +240,132 @@ async def test_extender_sensors_exist_and_are_off_by_default():
     added = []
     await sensor_platform.async_setup_entry(hass, SimpleNamespace(entry_id="entry"), added.extend)
     extra = [entity for entity in added if isinstance(entity, sensor_platform.NetgearExtenderSensor)]
-    assert len(extra) == 6
+    assert len(extra) == 10
     assert not any(entity.entity_registry_enabled_default for entity in extra)
     value = lambda suffix: next(entity.native_value for entity in extra if entity._name.endswith(suffix))
     assert value(" 5GHz uplink rate") == 204 and value(" 5GHz clients") == 1 and value(" 2.4GHz uplink rate") is None
+
+
+LED_PAGE = (
+    '<form id="langForm" action="/admin.cgi?/ca_welcome.htm timestamp=1"><input type="hidden" name="submit_flag" value="select_language"></form>'
+    '<form id="ledForm" method="post" action="/admin.cgi?/led.htm timestamp=2062389322">'
+    '<input type="hidden" name="submit_flag" value="led"><input type="hidden" name="hid_led_on" value="">'
+    '<input type="hidden" name="hid_led_light" value=""><input type="hidden" name="hid_led_schedule" value="">'
+    '<input type="radio" name="onoff" value="1" checked><input type="radio" name="onoff" value="0">'
+    '<select name="led_light"><option value="100">100%</option><option value="75">75%</option></select>'
+    '<input type="checkbox" name="led_schedule_lighting" value="1">'
+    '<select name="scheduled_days"><option value="0" selected>All</option><option value="1">Mon</option></select>'
+    '<input type="radio" name="syncOnoff" value="1"><input type="radio" name="syncOnoff" value="0">'
+    '<input class="btn" type="button" name="save_bt" id="saveBt" value="SAVE"></form>'
+)
+OTHER_PAGE = (
+    '<form id="resetForm" action="/admin.cgi?/login.html timestamp=9"><input type="hidden" name="submit_flag" value="factory"></form>'
+    '<form id="restartForm" action="/admin.cgi?/status.htm timestamp=9"><input type="hidden" name="submit_flag" value="reboot"></form>'
+)
+
+
+@pytest.mark.parametrize("on, flag", [(True, "1"), (False, "0")])
+async def test_led_posts_the_stock_form_with_only_the_choice_changed(on, flag):
+    client = make_client([LOGIN_PAGE, LED_PAGE], [{"status": "1"}, {"status": "1"}])
+    await client.async_set_led("status", on)
+    assert client.leds == {"status": on}
+    post = client._session.post.call_args_list[1]
+    assert str(post.args[0]) == "http://192.0.2.20/admin.cgi?/led.htm%20timestamp=2062389322"
+    from urllib.parse import parse_qs
+
+    sent = parse_qs(post.kwargs["data"], keep_blank_values=True)
+    assert sent == {
+        "submit_flag": ["led"], "hid_led_on": [flag], "hid_led_light": [""], "hid_led_schedule": [""],
+        "onoff": [flag], "led_light": ["100"], "scheduled_days": ["0"],
+    }
+
+
+async def test_led_refused_or_unknown_is_an_error_and_keeps_the_old_state():
+    client = make_client([LOGIN_PAGE, LED_PAGE], [{"status": "1"}, {"status": "0"}])
+    with pytest.raises(ValueError, match="did not accept"):
+        await client.async_set_led("status", False)
+    assert client.leds == {}
+    with pytest.raises(ValueError, match="Unknown"):
+        await make_client().async_set_led("power", True)
+
+
+async def test_led_page_without_its_form_sends_nothing():
+    client = make_client([LOGIN_PAGE, "<html></html>"], [{"status": "1"}])
+    with pytest.raises(ValueError):
+        await client.async_set_led("status", True)
+    assert client._session.post.call_count == 1  # the login only
+
+
+async def test_reboot_posts_only_the_restart_form_once_and_drops_the_session():
+    client = make_client([LOGIN_PAGE, OTHER_PAGE], [{"status": "1"}, {"status": "1"}])
+    await client.async_reboot()
+    post = client._session.post.call_args_list[1]
+    assert str(post.args[0]) == "http://192.0.2.20/admin.cgi?/status.htm%20timestamp=9"
+    assert post.kwargs["data"] == "submit_flag=reboot"
+    assert not client._logged_in and not client._cookies
+    assert client._session.post.call_count == 2
+
+
+async def test_reboot_is_not_replayed_when_the_extender_stops_answering():
+    client = make_client([LOGIN_PAGE, OTHER_PAGE], [{"status": "1"}])
+    login = next(client._session.post.side_effect)
+    client._session.post.side_effect = [login, aiohttp.ClientConnectionError()]
+    with pytest.raises(aiohttp.ClientError):
+        await client.async_reboot()
+    assert client._session.post.call_count == 2
+    assert not client._logged_in
+
+
+async def test_reboot_without_its_form_sends_nothing_and_never_touches_factory_reset():
+    page = '<form id="resetForm" action="/admin.cgi?/login.html timestamp=9"><input type="hidden" name="submit_flag" value="factory"></form>'
+    client = make_client([LOGIN_PAGE, page], [{"status": "1"}])
+    with pytest.raises(ValueError):
+        await client.async_reboot()
+    assert client._session.post.call_count == 1
+
+
+async def test_read_entities_report_uplink_broadcast_guest_and_access_control():
+    from types import SimpleNamespace
+
+    from custom_components.netgear_wax import binary_sensor as binary_platform
+    from custom_components.netgear_wax.const import DOMAIN
+
+    status = {**STATUS,
+              "wifi0": {"ap_info": {"ssid": "Office&#45;home", "security_type": "WPA2-PSK[AES]", "wireless_ap": "on"},
+                        "guest_info": {"ssid": "G", "wireless_ap": "off"}, "sta_info": {"connection_status": "1"}},
+              "wifi1": {"ap_info": {"ssid": "Office", "security_type": "WPA3", "wireless_ap": "off"},
+                        "guest_info": {"ssid": "G", "wireless_ap": "on"}, "sta_info": {"connection_status": "0"}}}
+    devices = {**DEVICES, "acl_on": "1", "acl_on_guest": "0"}
+    client = make_client([LOGIN_PAGE, status, UPDATE_OK, devices, UPDATE_OK, devices], [{"status": "1"}])
+    await client.async_get_state()
+    await client.async_get_wireless_clients([])
+    coordinator = Mock(client=client)
+    hass = SimpleNamespace(data={DOMAIN: {"entry": coordinator}})
+    added = []
+    await binary_platform.async_setup_entry(hass, SimpleNamespace(entry_id="entry"), added.extend)
+    assert len(added) == 8 and not any(entity.entity_registry_enabled_default for entity in added)
+    on = lambda suffix: next(entity.is_on for entity in added if entity._name.endswith(suffix))
+    assert on("2.4GHz uplink") is True and on("5GHz uplink") is False
+    assert on("2.4GHz wifi") is True and on("5GHz wifi") is False
+    assert on("2.4GHz guest network") is False and on("5GHz guest network") is True
+    assert on(" Access control") is True and on("Guest access control") is False
+    assert client.metrics["radios"]["5GHz"]["security"] == "WPA3"
+    assert client.metrics["radios"]["2.4GHz"]["ssid"] == "Office-home"
+
+
+async def test_led_switch_uses_the_clients_own_led_and_shows_an_assumed_state():
+    from types import SimpleNamespace
+
+    from custom_components.netgear_wax import switch as switch_platform
+    from custom_components.netgear_wax.const import DOMAIN
+
+    client = make_client()
+    coordinator = Mock(client=client)
+    coordinator.get_device_name.return_value = "EAX15"
+    coordinator.get_mac.return_value = "00:11:22:33:44:04"
+    hass = SimpleNamespace(data={DOMAIN: {"entry": coordinator}})
+    added = []
+    await switch_platform.async_setup_entry(hass, SimpleNamespace(entry_id="entry"), added.extend)
+    (led,) = added
+    assert led._attr_name == "EAX15 Status LED" and led.unique_id == "00:11:22:33:44:04_led_status"
+    assert led.assumed_state is True and led.is_on is None and not led.entity_registry_enabled_default

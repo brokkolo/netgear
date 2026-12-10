@@ -11,6 +11,7 @@ import json
 import logging
 import re
 from html import unescape
+from html.parser import HTMLParser
 from urllib.parse import urlencode
 
 import aiohttp
@@ -23,6 +24,8 @@ from .client_wax220 import NetgearSessionBusyError
 _LOGGER = logging.getLogger(__name__)
 
 _MAX_BODY = 1048576
+# What the extender serves instead of any page once the session has lapsed.
+_LOGIN_REDIRECT = re.compile(r"location\.href\s*=\s*[\"']login\.html[\"']")
 _MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}")
 # The stock UI posts url-encoded bodies but labels them as JSON.
 _FORM_HEADERS = {"Content-Type": "application/json; charset=UTF-8"}
@@ -53,16 +56,67 @@ def _known(value):
     return "" if value.lower() == "unknown" else value
 
 
+class _Form(HTMLParser):
+    """The values a browser posts for one form: hidden and text inputs, checked radios and boxes, selected options."""
+
+    def __init__(self, document, form_id):
+        super().__init__(convert_charrefs=True)
+        self._form_id = form_id
+        self._inside = False
+        self._select = None
+        self.action = None
+        self.fields = {}
+        self.feed(document)
+        if self.action is None:
+            raise ValueError("EAX15 page is missing its form")
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "form":
+            self._inside = attrs.get("id") == self._form_id
+            if self._inside:
+                self.action = unescape(attrs.get("action") or "").strip().replace(" ", "%20")
+        elif not self._inside:
+            return
+        elif tag == "select":
+            self._select = attrs.get("name")
+        elif tag == "option" and self._select:
+            # A select posts its selected option, or its first one when none is marked.
+            if "selected" in attrs or self._select not in self.fields:
+                self.fields[self._select] = attrs.get("value", "")
+        elif tag == "input" and attrs.get("name"):
+            kind = (attrs.get("type") or "text").lower()
+            if kind in ("button", "submit", "image", "file", "reset"):
+                return
+            if kind in ("radio", "checkbox"):
+                if "checked" in attrs:
+                    self.fields[attrs["name"]] = attrs.get("value", "on")
+            else:
+                self.fields[attrs["name"]] = attrs.get("value", "")
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self._inside = False
+        elif tag == "select":
+            self._select = None
+
+
 class NetgearEax15Client(NetgearClient):
     """Read the stock HTTP UI of an EAX15; no settings are changed."""
 
     model_name = "EAX15"
 
     supports_firmware = False
-    supports_reboot = False
+    supports_reboot = True
+    # A restart disconnects every client of the extender, so the button starts disabled.
+    reboot_enabled_by_default = False
     supports_ssid_control = False
     supports_uptime = False
     supports_extender_metrics = True
+    supports_led_control = True
+    led_names = ("status",)
+    # The unit under test reports no LED state, so a switch shows the last command it sent.
+    leds_assumed = True
 
     def __init__(self, username, password, address, port, session):
         self._username = username
@@ -75,7 +129,8 @@ class NetgearEax15Client(NetgearClient):
         self._mac = ""
         self._ssids = {}
         self._client_count = None
-        self.metrics = {"radios": {band: {} for band in _BANDS.values()}}
+        self.metrics = {"radios": {band: {} for band in _BANDS.values()}, "access_control": {}}
+        self.leds = {}
 
     async def _request(self, path, data=None, login=False):
         url = self._base_url.join(URL(path, encoded=True))
@@ -114,7 +169,7 @@ class NetgearEax15Client(NetgearClient):
             if len(body) > _MAX_BODY:
                 raise ValueError("EAX15 response exceeded size limit")
             document = body.decode("utf-8-sig", errors="replace")
-            if not login and len(document) < 400 and "login.html" in document:
+            if not login and len(document) < 400 and _LOGIN_REDIRECT.search(document):
                 raise _SessionExpired
             return document
 
@@ -200,6 +255,11 @@ class NetgearEax15Client(NetgearClient):
             self.metrics["radios"][_BANDS[radio]].update(
                 uplink_rate=_number(uplink.get("leaf_rate", uplink.get("signal_strength"))),
                 uplink_channel=_number(uplink.get("leaf_channel")),
+                uplink_connected=str(uplink.get("connection_status")) == "1",
+                ssid=self._ssids[radio][0],
+                security=_text((info.get("ap_info") or {}).get("security_type")),
+                broadcasting=str((info.get("ap_info") or {}).get("wireless_ap")).lower() == "on",
+                guest_enabled=str((info.get("guest_info") or {}).get("wireless_ap")).lower() == "on",
             )
         return status
 
@@ -262,11 +322,53 @@ class NetgearEax15Client(NetgearClient):
                     operating_system=_known(station.get("deviceModel")), mode="guest" if guest else "",
                 )
         self._client_count = len(clients)
+        self.metrics["access_control"] = {
+            "main": str(result.get("acl_on")) == "1",
+            "guest": str(result.get("acl_on_guest")) == "1",
+        }
         for radio, band in _BANDS.items():
             self.metrics["radios"][band]["clients"] = sum(1 for client in clients.values() if client.radio == radio)
         if self._state is not None:
             self._state.total_number_of_devices = self._client_count
         return list(clients.values())
+
+    async def async_reboot(self):
+        """Post the "Other" page's own restart form once; the extender then drops every session."""
+        await self._authenticated_read(self._request_reboot)
+
+    async def _request_reboot(self):
+        form = _Form(await self._request("/backUpSettings.htm"), "restartForm")
+        if form.fields.get("submit_flag") != "reboot":
+            raise ValueError("EAX15 restart form is missing")
+        try:
+            await self._request(form.action, data=form.fields)
+        finally:
+            # Never replayed: whether or not it answered, the session is gone after a restart.
+            self._logged_in = False
+            self._cookies.clear()
+
+    def track_leds(self):
+        """The LED state is not readable on this device; nothing extra to poll."""
+
+    def untrack_leds(self):
+        """Counterpart of track_leds."""
+
+    async def async_set_led(self, led, on):
+        if led not in self.led_names:
+            raise ValueError("Unknown EAX15 LED")
+        await self._authenticated_read(lambda: self._write_led(bool(on)))
+        self.leds[led] = bool(on)
+
+    async def _write_led(self, on):
+        """Post the LED page's own form with only the on/off choice changed."""
+        page = await self._request("/led.htm")
+        form = _Form(page, "ledForm")
+        if "hid_led_on" not in form.fields:
+            raise ValueError("EAX15 LED page is missing its form")
+        fields = {**form.fields, "submit_flag": "led", "hid_led_on": "1" if on else "0", "onoff": "1" if on else "0"}
+        result = json.loads(await self._request(form.action, data=fields))
+        if not isinstance(result, dict) or str(result.get("status")) != "1":
+            raise ValueError("EAX15 did not accept the LED change")
 
     async def async_enable_ssid(self, ssids, enable):
         raise NotImplementedError("EAX15 SSID controls are not supported")

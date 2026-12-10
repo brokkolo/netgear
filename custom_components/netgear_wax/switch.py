@@ -34,7 +34,9 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
                 switches.append(NetgearSsidBinarySwitch(coordinator, entry, ssid))
 
     if getattr(coordinator.client, "supports_led_control", False):
-        switches.extend(NetgearLedSwitch(coordinator, entry, led) for led in LED_NAMES)
+        switches.extend(
+            NetgearLedSwitch(coordinator, entry, led) for led in getattr(coordinator.client, "led_names", LED_NAMES)
+        )
 
     if getattr(coordinator.client, "supports_ssid_staging", False):
         try:
@@ -65,12 +67,17 @@ class NetgearLedSwitch(NetgearBaseEntity, SwitchEntity):
         NetgearBaseEntity.__init__(self, coordinator, config_entry)
         SwitchEntity.__init__(self)
         self._led = led
-        self._attr_name = f"{coordinator.get_device_name()} {LED_LABELS[led]} LED"
+        self._attr_name = f"{coordinator.get_device_name()} {LED_LABELS.get(led) or led.title()} LED"
 
     @property
     def unique_id(self):
         """Return a unique ID for this LED of this access point."""
         return f"{self._coordinator.get_mac()}_led_{self._led}"
+
+    @property
+    def assumed_state(self):
+        """Some devices cannot report their LED; the last command is then all that is known."""
+        return getattr(self._coordinator.client, "leds_assumed", False)
 
     @property
     def is_on(self):

@@ -435,8 +435,9 @@ class NetgearOptionsFlowHandler(config_entries.OptionsFlow):
                         "wax214": NetgearWax214Client, "wax214v2": NetgearWax214V2Client,
                         "eax15": NetgearEax15Client}.get(
                             self.config_entry.data.get(CONF_DEVICE_TYPE, "wax"), NetgearWaxClient)
-        unsupported = {BINARY_SENSOR}
+        unsupported = set()
         platform_capabilities = (
+            (BINARY_SENSOR, ("supports_extender_metrics",)),
             (BUTTON, ("supports_reboot",)),
             (SWITCH, ("supports_ssid_control", "supports_led_control")),
             (UPDATE, ("supports_firmware",)),
