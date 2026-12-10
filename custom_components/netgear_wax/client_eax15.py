@@ -122,6 +122,8 @@ class NetgearEax15Client(NetgearClient):
     led_names = ("status",)
     supports_guest_control = True
     supports_client_access = True
+    # Another administrator can be ended on purpose (the user confirms it in a Repairs issue).
+    supports_session_takeover = True
     guest_bands = tuple(BAND_SLOTS)
 
     def __init__(self, username, password, address, port, session):
@@ -190,7 +192,11 @@ class NetgearEax15Client(NetgearClient):
             raise ValueError("EAX15 returned unexpected data")
         return result
 
-    async def async_login(self):
+    async def async_take_over(self):
+        """Log in even though another administrator is logged in, which ends their session."""
+        await self.async_login(take_over=True)
+
+    async def async_login(self, take_over=False):
         self._logged_in = False
         self._cookies.clear()
         page = await self._request("/login.html", login=True)
@@ -203,11 +209,12 @@ class NetgearEax15Client(NetgearClient):
         # host (usually the extender's own IP) the page names.
         target = URL(unescape(action[1]).strip().replace(" ", "%20"), encoded=True).raw_path_qs
         encode = lambda value: base64.b64encode(value.encode()).decode()
-        # No multiLogin flag: a second administrator is reported, not evicted.
-        result = json.loads(await self._request(target, data={
-            "submit_flag": "login", "email": encode(self._username), "password": encode(self._password),
-            "hid_remember_me": "off",
-        }, login=True))
+        # Without the multiLogin flag a second administrator is reported, not evicted.
+        fields = {"submit_flag": "login", "email": encode(self._username), "password": encode(self._password),
+                  "hid_remember_me": "off"}
+        if take_over:
+            fields["multiLogin"] = "1"
+        result = json.loads(await self._request(target, data=fields, login=True))
         if not isinstance(result, dict):
             raise ValueError("Unexpected EAX15 login response")
         if "confirm" in result:

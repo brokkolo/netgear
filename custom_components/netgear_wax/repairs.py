@@ -15,7 +15,7 @@ import voluptuous as vol
 from homeassistant.components.repairs import RepairsFlow
 from homeassistant.helpers import issue_registry as ir
 
-from .const import DOMAIN
+from .const import DATA_PENDING_SETUP, DOMAIN
 from .wax_pending import describe_changes, describe_commit
 from .wax_ssid import names_for
 
@@ -36,9 +36,16 @@ def committed_issue_id(entry_id):
     return f"committed_not_active_{entry_id}"
 
 
+def session_issue_id(entry_id):
+    """The id of the Repairs issue that stands for another administrator blocking one access point."""
+    return f"session_busy_{entry_id}"
+
+
 async def async_create_fix_flow(hass, issue_id, data):
-    """Create the fix flow for a pending-changes or a saved-but-not-running issue."""
+    """Create the fix flow for a pending-changes, a saved-but-not-running or a session-busy issue."""
     data = data or {}
+    if data.get("kind") == "session":
+        return SessionBusyRepairFlow(data.get("entry_id", ""))
     if data.get("kind") == "activate":
         return ActivateCommitRepairFlow(data.get("entry_id", ""))
     return PendingChangesRepairFlow(data.get("entry_id", ""))
@@ -331,3 +338,50 @@ class ActivateCommitRepairFlow(_AccessPointFlow):
                 return self.async_abort(reason="nothing_to_activate")
             return self.async_show_form(step_id="activate", data_schema=vol.Schema({}), description_placeholders=placeholders)
         return await self.async_step_activating()
+
+
+class SessionBusyRepairFlow(RepairsFlow):
+    """Another administrator is logged in to the access point's web page, so Home Assistant cannot log in.
+
+    Taking the session over ends theirs at once, so it is only ever done after a deliberate confirmation.
+    Closing the dialog changes nothing, and the issue goes away by itself once the other session is gone.
+    """
+
+    def __init__(self, entry_id):
+        self._entry_id = entry_id
+
+    def _coordinator(self):
+        """The loaded access point, or the one whose first refresh is still being retried."""
+        data = self.hass.data.get(DOMAIN, {})
+        coordinator = data.get(self._entry_id)
+        if coordinator is None:
+            coordinator = (data.get(DATA_PENDING_SETUP, {}).get(self._entry_id) or (None,))[0]
+        return coordinator
+
+    def _name(self):
+        entry = self.hass.config_entries.async_get_entry(self._entry_id)
+        return getattr(entry, "title", None) or "the access point"
+
+    async def async_step_init(self, user_input=None):
+        return await self.async_step_confirm()
+
+    async def async_step_confirm(self, user_input=None):
+        coordinator = self._coordinator()
+        if coordinator is None or not getattr(coordinator.client, "supports_session_takeover", False):
+            return self.async_abort(reason="not_available")
+        if user_input is None:
+            return self.async_show_form(step_id="confirm", data_schema=vol.Schema({}),
+                                        description_placeholders={"name": self._name()})
+        try:
+            async with coordinator._update_lock:
+                await coordinator.client.async_take_over()
+        except READ_ERRORS as error:
+            return self.async_abort(reason="takeover_failed", description_placeholders={"error": str(error) or "no answer"})
+        await coordinator.async_refresh()  # clears the issue by itself when it works
+        if not coordinator.last_update_success:
+            return self.async_abort(reason="takeover_failed",
+                                    description_placeholders={"error": "the access point did not answer after the take-over"})
+        if self._entry_id not in self.hass.data.get(DOMAIN, {}):
+            # The first refresh had not succeeded yet: let Home Assistant set the entry up now, not at its next retry.
+            self.hass.config_entries.async_schedule_reload(self._entry_id)
+        return self.async_create_entry(data={})

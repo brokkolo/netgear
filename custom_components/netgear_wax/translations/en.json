@@ -174,6 +174,21 @@
           "apply_failed": "The changes could not be confirmed: {error}. Check the access point before trying again."
         }
       }
+    },
+    "session_busy": {
+      "title": "{name}: another administrator is logged in",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Take over the login?",
+            "description": "Home Assistant cannot log in to **{name}** because someone or something else is logged in to its web page.\n\nIf that is you, simply log out there. This message then goes away by itself.\n\nIf you take over, the other session is ended **immediately**. Press Submit to take over. Close this window to leave it alone."
+          }
+        },
+        "abort": {
+          "not_available": "This access point cannot be taken over from here (it is not set up in Home Assistant right now).",
+          "takeover_failed": "The take-over did not work: {error}. Nothing was changed."
+        }
+      }
     }
   },
   "services": {
