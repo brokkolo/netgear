@@ -26,6 +26,8 @@ _LOGGER = logging.getLogger(__name__)
 _MAX_BODY = 1048576
 # What the extender serves instead of any page once the session has lapsed.
 _LOGIN_REDIRECT = re.compile(r"location\.href\s*=\s*[\"']login\.html[\"']")
+# The stock page maps these led_state values to 100, 75, 50 and 25 percent brightness.
+_LED_ON_MASKS = {"255", "191", "127", "63"}
 _MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}")
 # The stock UI posts url-encoded bodies but labels them as JSON.
 _FORM_HEADERS = {"Content-Type": "application/json; charset=UTF-8"}
@@ -115,8 +117,6 @@ class NetgearEax15Client(NetgearClient):
     supports_extender_metrics = True
     supports_led_control = True
     led_names = ("status",)
-    # The unit under test reports no LED state, so a switch shows the last command it sent.
-    leds_assumed = True
 
     def __init__(self, username, password, address, port, session):
         self._username = username
@@ -131,6 +131,8 @@ class NetgearEax15Client(NetgearClient):
         self._client_count = None
         self.metrics = {"radios": {band: {} for band in _BANDS.values()}, "access_control": {}}
         self.leds = {}
+        self._led_trackers = 0
+        self._led_observed = False
 
     async def _request(self, path, data=None, login=False):
         url = self._base_url.join(URL(path, encoded=True))
@@ -276,6 +278,8 @@ class NetgearEax15Client(NetgearClient):
             extenders = (await self._read_devices()).get("extender")
             macs = [normalize_mac(item.get("mac", "")) for item in extenders if isinstance(item, dict)] if isinstance(extenders, list) else []
             self._mac = next((mac for mac in macs if _MAC.fullmatch(mac)), "")
+        if self._led_trackers:
+            await self._optional_led_read()
         firmware = str(status["version"].get("firmware_version") or "").strip()
         if not self._mac or not firmware:
             raise ValueError("EAX15 status is missing device identity")
@@ -347,17 +351,42 @@ class NetgearEax15Client(NetgearClient):
             self._logged_in = False
             self._cookies.clear()
 
+    @property
+    def leds_assumed(self):
+        """True until the extender has reported its LED at least once; then the switch shows real state."""
+        return not self._led_observed
+
     def track_leds(self):
-        """The LED state is not readable on this device; nothing extra to poll."""
+        """Start reading the LED state (an LED switch is enabled)."""
+        self._led_trackers += 1
 
     def untrack_leds(self):
-        """Counterpart of track_leds."""
+        self._led_trackers = max(0, self._led_trackers - 1)
+
+    async def _optional_led_read(self):
+        """Read the LED state; a failure or an empty answer keeps what is known and never breaks a refresh."""
+        try:
+            result = await self._json("/refresh_led_state.aspx")
+        except (aiohttp.ClientError, ValueError, TimeoutError):
+            _LOGGER.debug("Optional EAX15 LED read failed", exc_info=True)
+            return
+        raw = {key: result.get(key) for key in ("led_state", "led_btn_state", "led_on", "led_light", "led_light3")}
+        _LOGGER.debug("EAX15 LED state read: %s", raw)
+        state = str(result.get("led_state") or "").strip()
+        if state in _LED_ON_MASKS:
+            self.leds["status"] = True
+        elif state == "0":
+            self.leds["status"] = False
+        else:
+            return
+        self._led_observed = True
 
     async def async_set_led(self, led, on):
         if led not in self.led_names:
             raise ValueError("Unknown EAX15 LED")
         await self._authenticated_read(lambda: self._write_led(bool(on)))
         self.leds[led] = bool(on)
+        await self._optional_led_read()
 
     async def _write_led(self, on):
         """Post the LED page's own form with only the on/off choice changed."""

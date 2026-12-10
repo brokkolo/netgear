@@ -266,7 +266,7 @@ OTHER_PAGE = (
 
 @pytest.mark.parametrize("on, flag", [(True, "1"), (False, "0")])
 async def test_led_posts_the_stock_form_with_only_the_choice_changed(on, flag):
-    client = make_client([LOGIN_PAGE, LED_PAGE], [{"status": "1"}, {"status": "1"}])
+    client = make_client([LOGIN_PAGE, LED_PAGE, LED_EMPTY], [{"status": "1"}, {"status": "1"}])
     await client.async_set_led("status", on)
     assert client.leds == {"status": on}
     post = client._session.post.call_args_list[1]
@@ -369,3 +369,51 @@ async def test_led_switch_uses_the_clients_own_led_and_shows_an_assumed_state():
     (led,) = added
     assert led._attr_name == "EAX15 Status LED" and led.unique_id == "00:11:22:33:44:04_led_status"
     assert led.assumed_state is True and led.is_on is None and not led.entity_registry_enabled_default
+
+
+LED_EMPTY = {"led_state": "", "led_btn_state": "", "led_on": "", "led_light": "", "led_light3": ""}
+
+
+@pytest.mark.parametrize("raw, expected", [("255", True), ("191", True), ("127", True), ("63", True), ("0", False)])
+async def test_a_reported_led_state_replaces_the_assumed_one(raw, expected):
+    client = make_client([LOGIN_PAGE, STATUS, UPDATE_OK, DEVICES, {**LED_EMPTY, "led_state": raw}], [{"status": "1"}])
+    client.track_leds()
+    assert client.leds_assumed is True
+    await client.async_get_state()
+    assert client.leds == {"status": expected}
+    assert client.leds_assumed is False
+
+
+async def test_an_empty_led_answer_keeps_the_assumed_state():
+    client = make_client([LOGIN_PAGE, STATUS, UPDATE_OK, DEVICES, LED_EMPTY], [{"status": "1"}])
+    client.track_leds()
+    await client.async_get_state()
+    assert client.leds == {} and client.leds_assumed is True
+
+
+async def test_the_led_is_only_read_while_a_switch_is_enabled():
+    client = make_client([LOGIN_PAGE, STATUS, UPDATE_OK, DEVICES], [{"status": "1"}])
+    await client.async_get_state()  # a further GET would exhaust the fake session
+    client.track_leds()
+    client.untrack_leds()
+    client.untrack_leds()
+    assert client._led_trackers == 0
+
+
+async def test_a_failing_led_read_never_breaks_the_refresh():
+    client = make_client([LOGIN_PAGE, STATUS, UPDATE_OK, DEVICES, "<html>not json</html>"], [{"status": "1"}])
+    client.track_leds()
+    state = await client.async_get_state()
+    assert state.firmware_version == "V1.0.3.36" and client.leds == {}
+
+
+async def test_setting_the_led_reads_back_what_the_extender_reports():
+    client = make_client([LOGIN_PAGE, LED_PAGE, {**LED_EMPTY, "led_state": "0"}], [{"status": "1"}, {"status": "1"}])
+    await client.async_set_led("status", True)  # commanded on, but the extender says it is off
+    assert client.leds == {"status": False} and client.leds_assumed is False
+
+
+async def test_setting_the_led_with_no_readback_shows_the_command():
+    client = make_client([LOGIN_PAGE, LED_PAGE, LED_EMPTY], [{"status": "1"}, {"status": "1"}])
+    await client.async_set_led("status", False)
+    assert client.leds == {"status": False} and client.leds_assumed is True
