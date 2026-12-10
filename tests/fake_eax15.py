@@ -169,7 +169,7 @@ class FakeEax15:
         fields = dict(parse_qsl(await request.text(), keep_blank_values=True))
         flag, query = fields.get("submit_flag"), request.query_string
         if flag == "login":
-            if self._session_active():
+            if self._session_active() and fields.get("multiLogin") != "1":
                 return self._json({"status": "0", "confirm": "Another administrator is logged in"})
             try:
                 good = _b64(fields.get("email", "")) == self.username and _b64(fields.get("password", "")) == self.password
