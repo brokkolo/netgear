@@ -52,6 +52,7 @@ class NetgearEax15Client(NetgearClient):
     supports_firmware = False
     supports_reboot = False
     supports_ssid_control = False
+    supports_uptime = False
 
     def __init__(self, username, password, address, port, session):
         self._username = username

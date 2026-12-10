@@ -189,3 +189,24 @@ async def test_writes_are_not_supported():
     assert not (client.supports_ssid_control or client.supports_reboot or client.supports_firmware)
     with pytest.raises(NotImplementedError):
         await client.async_enable_ssid([], True)
+
+
+async def test_no_uptime_sensor_for_a_device_that_reports_none():
+    from types import SimpleNamespace
+
+    from custom_components.netgear_wax import sensor as sensor_platform
+    from custom_components.netgear_wax.const import DOMAIN
+
+    async def setup(client):
+        coordinator = Mock(client=client)
+        coordinator.get_stats.return_value = None
+        hass = SimpleNamespace(data={DOMAIN: {"entry": coordinator}})
+        added = []
+        await sensor_platform.async_setup_entry(hass, SimpleNamespace(entry_id="entry"), added.extend)
+        return {type(entity).__name__ for entity in added}
+
+    assert "NetgearUptimeSensor" not in (names := await setup(make_client()))
+    assert "NetgearTotalDevicesSensor" in names
+    other = Mock(spec_set=["supports_firmware", "interface_statistic_interfaces"],
+                 supports_firmware=False, interface_statistic_interfaces=())
+    assert "NetgearUptimeSensor" in await setup(other)

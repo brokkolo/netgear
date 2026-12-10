@@ -25,8 +25,10 @@ async def async_setup_entry(hass: HomeAssistant, entry, async_add_devices):
         NetgearTotalDevicesSensor(coordinator, entry, "Connected Clients"),
         NetgearAddressSensor(coordinator, entry, "IP"),
         NetgearMacSensor(coordinator, entry, "MAC"),
-        NetgearUptimeSensor(coordinator, entry, "Uptime"),
     ]
+    # Devices that cannot report uptime would only get a permanently unknown sensor.
+    if getattr(coordinator.client, "supports_uptime", True):
+        sensors.append(NetgearUptimeSensor(coordinator, entry, "Uptime"))
 
     if coordinator.client.supports_firmware:
         sensors.insert(0, NetgearUpdateSensor(coordinator, entry, "Update"))
