@@ -391,6 +391,57 @@ device family, setup results and whether the displayed information matches the
 web UI. Omit passwords, password hashes, cookies, `stok` URL tokens, anti-CSRF
 tokens and unredacted browser captures.
 
+### Experimental EAX15 extender support
+
+Select **Enter manually → EAX15 extender (experimental, HTTP)** and enter the
+extender's administrator password and HTTP port (normally **80**). The adapter
+follows the extender's own web pages, as inspected on an EAX15 running
+**V1.0.3.36**, and has been tried on that one unit only. Other firmware may
+differ. Firmware checks and installation are not offered.
+
+The extender allows **one administrator session at a time** and signs it out
+after about four minutes of inactivity. While you are logged in to its web page
+or phone app, the integration cannot log in. If that blocks setup or a later
+refresh, the integration raises a **Repairs** message asking whether to take
+over the session; nothing is signed out unless you confirm it. Log out of the
+other session first if you want to keep it.
+
+Read-only entities (new ones are **disabled by default**; enable what you want):
+
+- Per band (2.4 GHz and 5 GHz): uplink rate and channel, uplink connected,
+  network name, security, broadcasting, guest network on, and client count.
+- Connected clients, with the usual presence tracking.
+- Whether access control is on, for the main and the guest network.
+
+Controls, all **disabled by default**:
+
+- **Status LED** switch. The extender does not report the LED state, so the
+  switch shows an assumed state until you use it. The power light is not
+  affected.
+- **Guest Wi-Fi** switch per band. It re-saves the guest settings exactly as the
+  extender's page does and takes up to about 30 seconds. It refuses to switch on
+  a guest network that is open or has no passphrase.
+- **Access control** switches (main and guest). They only switch the extender's
+  access control on or off; the block list is re-sent unchanged and the new state
+  is confirmed from the extender.
+- **Reboot** button. The extender restarts and disconnects its clients for a
+  couple of minutes. The command is never retried automatically. The page's
+  neighbouring factory-reset and backup actions are never used.
+
+Block or allow one client with the `netgear_wax.set_client_access` service
+(target the extender device, then give `mac_address`, `blocked` and optionally
+`network`: `main` or `guest`). The extender keeps a **deny list**: switching
+access control on blocks nobody by itself. The service needs access control to be
+on for that network, re-sends every other entry unchanged, and confirms the
+result. A client must be connected to be added to the list, and the list is
+limited by the extender (about 64 entries). What a block does to a device that
+is already connected was not verified.
+
+Not exposed: changing the main Wi-Fi (name, passphrase, security), firmware
+updates, and the extender's other pages. The firmware reports no uptime and no
+traffic counters, so none are shown. Setups with Smart Connect (one name on both
+bands) were not tested with the guest switches.
+
 ### Optional client presence tracking
 
 Open **Configure** on an integration entry, enable **Client presence tracking**,
