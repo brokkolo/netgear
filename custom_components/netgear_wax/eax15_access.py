@@ -48,22 +48,52 @@ def build_post(devices, mac, blocked, network="main"):
     if (str(found[0].get("block")) == "1") == blocked:
         return None, None
 
+    pairs = _form(devices, lists, "wifi_devices", {}, (target, blocked, network))
+    return pairs, (target, blocked, network)
+
+
+def _form(devices, lists, flag, toggles, change=None):
+    """The whole Connected Devices form; ``toggles`` overrides the on/off state of a network, ``change`` flips one client."""
+    on = {name: toggles.get(name, str(devices.get(key)) == "1") for name, (_, key) in NETWORKS.items()}
     pairs = [
-        ("submit_flag", "wifi_devices"),
+        ("submit_flag", flag),
         ("devTotalNum", str(len(lists["main"]))),
         ("devTotalNumGuest", str(len(lists["guest"]))),
-        ("accessCtrlToggle", "1" if str(devices.get("acl_on")) == "1" else "0"),
-        ("accessCtrlToggleGuest", "1" if str(devices.get("acl_on_guest")) == "1" else "0"),
+        ("accessCtrlToggle", "1" if on["main"] else "0"),
+        ("accessCtrlToggleGuest", "1" if on["guest"] else "0"),
     ]
-    if str(devices.get("acl_on")) == "1":
+    target, blocked, network = change or (None, False, None)
+    if on["main"]:
         pairs.append(("access_control", "1"))
     for index, entry in enumerate(lists["main"]):
         pairs.append((f"wifiNewItem{index}", _item(entry, target, blocked, network == "main")))
-    if str(devices.get("acl_on_guest")) == "1":
+    if on["guest"]:
         pairs.append(("access_control_guest", "1"))
     for index, entry in enumerate(lists["guest"]):
         pairs.append((f"wifiNewItemGuest{index}", _item(entry, target, blocked, network == "guest")))
-    return pairs, (target, blocked, network)
+    return pairs
+
+
+def build_toggle_post(devices, network, on):
+    """The save that switches access control of one network on or off, or None when it already is.
+
+    The list is re-sent exactly as the extender reports it, so no client is added or removed. The flag name
+    follows the stock page's own toggle handler; it has not been captured from a real switch-over.
+    """
+    if network not in NETWORKS:
+        raise AccessFormError("Unknown network")
+    lists = {}
+    for name, (list_key, _) in NETWORKS.items():
+        entries = devices.get(list_key)
+        if not isinstance(entries, list):
+            raise AccessFormError("The extender's client list is incomplete")
+        lists[name] = entries
+    key = NETWORKS[network][1]
+    if key not in devices:
+        raise AccessFormError("The extender does not report its access control state")
+    if (str(devices.get(key)) == "1") == on:
+        return None
+    return _form(devices, lists, "wlacl_ctl" if network == "main" else "wlacl_ctl_guest", {network: on})
 
 
 def _item(entry, target, blocked, in_target_list):

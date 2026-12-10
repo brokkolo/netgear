@@ -12,7 +12,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from custom_components.netgear_wax import services
 from custom_components.netgear_wax.client_eax15 import NetgearEax15Client
 from custom_components.netgear_wax.const import DOMAIN
-from custom_components.netgear_wax.eax15_access import AccessFormError, build_post, is_blocked
+from custom_components.netgear_wax.eax15_access import AccessFormError, build_post, build_toggle_post, is_blocked
 from tests.fake_eax15 import FakeEax15
 
 pytestmark = pytest.mark.asyncio
@@ -160,6 +160,82 @@ async def test_an_unconfirmed_change_is_reported_not_assumed(sim):
     with advancing(sim), pytest.raises(ValueError, match="could not be confirmed"):
         await client.async_set_client_blocked("AA:BB:CC:00:00:01", True)
     sim._access_post = original
+
+
+# --- the access-control switch -----------------------------------------------------------------------------------
+
+def test_the_toggle_post_resends_the_list_unchanged_and_flips_only_one_network():
+    pairs = dict(build_toggle_post(devices(acl="0"), "main", True))
+    assert pairs["submit_flag"] == "wlacl_ctl" and pairs["accessCtrlToggle"] == "1" and pairs["accessCtrlToggleGuest"] == "0"
+    assert pairs["access_control"] == "1" and "access_control_guest" not in pairs
+    assert pairs["wifiNewItem2"] == "1 AA:BB:CC:00:00:09 Old&nbsp;tablet"  # the blocked offline client stays blocked
+    assert pairs["wifiNewItem0"].startswith("0 AA:BB:CC:00:00:01 ")
+
+
+def test_the_guest_toggle_uses_its_own_flag_and_leaves_main_alone():
+    pairs = dict(build_toggle_post(devices(acl="1", acl_guest="0"), "guest", True))
+    assert pairs["submit_flag"] == "wlacl_ctl_guest" and pairs["accessCtrlToggle"] == "1" and pairs["accessCtrlToggleGuest"] == "1"
+
+
+def test_a_toggle_that_changes_nothing_writes_nothing():
+    assert build_toggle_post(devices(acl="1"), "main", True) is None
+
+
+def test_the_toggle_refuses_an_unreadable_state():
+    with pytest.raises(AccessFormError):
+        build_toggle_post({"wifi": [], "wifi_guest": []}, "main", True)
+    with pytest.raises(AccessFormError):
+        build_toggle_post(devices(), "other", True)
+
+
+async def test_access_control_on_then_off_through_the_real_form(sim):
+    sim.acl["main"] = False
+    sim.deny = {"AA:BB:CC:00:00:01"}
+    client = client_for(sim)
+    with advancing(sim):
+        await client.async_set_access_control("main", True)
+        assert sim.acl == {"main": True, "guest": False} and sim.deny == {"AA:BB:CC:00:00:01"}
+        await client.async_set_access_control("guest", True)
+        assert sim.acl == {"main": True, "guest": True}
+        await client.async_set_access_control("main", False)
+    assert sim.acl == {"main": False, "guest": True} and sim.deny == {"AA:BB:CC:00:00:01"}
+    assert len(sim.access_posts) == 3
+
+
+async def test_an_access_control_change_already_in_place_writes_nothing(sim):
+    with advancing(sim):
+        await client_for(sim).async_set_access_control("main", True)
+    assert sim.access_posts == []
+
+
+async def test_an_unconfirmed_access_control_change_is_reported(sim):
+    sim.acl["main"] = False
+    sim._acl_toggle_post = lambda flag, fields: sim._json({"status": "1", "wait": "0"})
+    with advancing(sim), pytest.raises(ValueError, match="could not be confirmed"):
+        await client_for(sim).async_set_access_control("main", True)
+
+
+async def test_the_access_control_switch_changes_state_and_refreshes(sim):
+    from custom_components.netgear_wax import switch as switch_platform
+    sim.acl["main"] = False
+    client = client_for(sim)
+    await client.async_get_state()
+    await client.async_get_wireless_clients(("2.4GHz", "5GHz"))
+    coordinator = Mock(client=client, _update_lock=asyncio.Lock(), async_request_refresh=AsyncMock())
+    coordinator.get_device_name.return_value = "EAX15"
+    coordinator.get_mac.return_value = "00:11:22:33:44:04"
+    hass = SimpleNamespace(data={DOMAIN: {"entry": coordinator}})
+    added = []
+    await switch_platform.async_setup_entry(hass, SimpleNamespace(entry_id="entry"), added.extend)
+    main = next(e for e in added if e.unique_id.endswith("access_control_main"))
+    guest = next(e for e in added if e.unique_id.endswith("access_control_guest"))
+    assert main.name == "EAX15 access control" and guest.name == "EAX15 guest access control"
+    assert main.entity_registry_enabled_default is False and main.is_on is False
+    main.async_write_ha_state = Mock()
+    with advancing(sim):
+        await main.async_turn_on()
+    assert sim.acl["main"] is True and main.is_on is True
+    coordinator.async_request_refresh.assert_awaited_once()
 
 
 # --- the service ------------------------------------------------------------------------------------------------

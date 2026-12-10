@@ -207,6 +207,8 @@ class FakeEax15:
             return self._json({"status": "1"})
         if flag == "wifi_devices":
             return self._access_post(fields)
+        if flag in ("wlacl_ctl", "wlacl_ctl_guest"):
+            return self._acl_toggle_post(flag, fields)
         if flag == "reboot":
             self.reboots += 1
             self.session = None
@@ -237,6 +239,23 @@ class FakeEax15:
                                  sec=fields[sec], ssid=fields[ssid], password=fields[pwd])
         self._pending_guest = (self.now + self.apply_wait, updates)
         return self._json({"status": "1", "wait": str(self.apply_wait)})
+
+    def _acl_toggle_post(self, flag, fields):
+        """The stock toggle: flips one network's access control; the list in the post must match what is held."""
+        self.access_posts.append(fields)
+        expected = self._wifi_list()
+        if fields.get("devTotalNum") != str(len(expected)) or "devTotalNumGuest" not in fields:
+            return self._json({"status": "0", "msg": "list size mismatch"})
+        for index, entry in enumerate(expected):
+            parts = fields.get(f"wifiNewItem{index}", "").split(" ", 2)
+            if len(parts) != 3 or parts[1] != entry["mac"].upper() or (parts[0] == "1") != (entry["mac"].upper() in self.deny):
+                return self._json({"status": "0", "msg": "the list was changed by a toggle"})
+        network = "main" if flag == "wlacl_ctl" else "guest"
+        field = "accessCtrlToggle" if network == "main" else "accessCtrlToggleGuest"
+        if fields.get(field) not in ("0", "1"):
+            return self._json({"status": "0", "msg": "toggle missing"})
+        self.acl[network] = fields[field] == "1"
+        return self._json({"status": "1", "wait": "1"})
 
     def _access_post(self, fields):
         """Save the deny list like the stock page: the whole list, one 'flag MAC name' entry per known client."""

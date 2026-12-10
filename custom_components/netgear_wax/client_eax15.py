@@ -21,7 +21,7 @@ from yarl import URL
 from .client import DeviceState, NetgearAuthenticationError, NetgearClient, WirelessClient
 from .client_names import normalize_mac
 from .client_wax220 import NetgearSessionBusyError
-from .eax15_access import AccessFormError, build_post as build_access_post, is_blocked
+from .eax15_access import AccessFormError, build_post as build_access_post, build_toggle_post, is_blocked
 from .eax15_guest import BAND_SLOTS, GuestFormError, build_post, guest_enabled, parse_page
 
 _LOGGER = logging.getLogger(__name__)
@@ -463,6 +463,38 @@ class NetgearEax15Client(NetgearClient):
         for attempt in range(10):
             try:
                 if is_blocked(await self._read_devices(), mac, network) == blocked:
+                    return
+                break
+            except (aiohttp.ClientError, ValueError, TimeoutError):
+                await asyncio.sleep(3)
+        raise ValueError("EAX15 access control change could not be confirmed; check the extender")
+
+    async def async_set_access_control(self, network, on):
+        """Switch the extender's access control of one network on or off. The block list itself is not changed."""
+        await self._authenticated_read(lambda: self._write_access_control(network, bool(on)))
+
+    async def _write_access_control(self, network, on):
+        action = _Form(await self._request("/connectDevices.htm"), "connectDevicesForm").action
+        devices = await self._read_devices()
+        try:
+            pairs = build_toggle_post(devices, network, on)
+        except AccessFormError as error:
+            raise ValueError(str(error)) from error
+        if pairs is None:
+            return
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError("EAX15 access list has duplicate entries")
+        result = json.loads(await self._request(action, data=fields))
+        if not isinstance(result, dict) or str(result.get("status")) != "1":
+            raise ValueError("EAX15 did not accept the access control change")
+        await asyncio.sleep(min(_number(result.get("wait")) or 0, 30))
+        key = "acl_on" if network == "main" else "acl_on_guest"
+        for attempt in range(10):
+            try:
+                after = await self._read_devices()
+                if (str(after.get(key)) == "1") == on:
+                    self.metrics["access_control"][network] = on
                     return
                 break
             except (aiohttp.ClientError, ValueError, TimeoutError):
