@@ -7,6 +7,7 @@ import aiohttp
 import pytest
 import pytest_asyncio
 from aiohttp.test_utils import TestServer
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -154,7 +155,10 @@ async def test_removing_the_entry_removes_its_issue(issues):
 
 # --- the confirmation --------------------------------------------------------------------------------------------
 
-def make_flow(loaded=True, pending=False, takeover=True, take_error=None, refresh_ok=True):
+ENTRY_DATA = {"device_type": "eax15", "username": "admin", "password": "not-a-real-password", "address": "192.0.2.20", "port": 80}
+
+
+def make_flow(loaded=True, pending=False, takeover=True, take_error=None, refresh_ok=True, entry_data=ENTRY_DATA):
     client = SimpleNamespace(supports_session_takeover=takeover, async_take_over=AsyncMock(side_effect=take_error))
     coord = SimpleNamespace(client=client, _update_lock=asyncio.Lock(), last_update_success=refresh_ok,
                             async_refresh=AsyncMock())
@@ -164,7 +168,9 @@ def make_flow(loaded=True, pending=False, takeover=True, take_error=None, refres
     if pending:
         data[DOMAIN][DATA_PENDING_SETUP] = {"entry": (coord, None, None, None)}
     hass = SimpleNamespace(data=data, config_entries=SimpleNamespace(
-        async_get_entry=lambda entry_id: SimpleNamespace(title="EAX15"), async_schedule_reload=Mock()))
+        async_get_entry=lambda entry_id: None if entry_data is None else SimpleNamespace(
+            title="EAX15", data=entry_data, state=ConfigEntryState.LOADED if loaded else ConfigEntryState.SETUP_RETRY),
+        async_schedule_reload=Mock()))
     flow = SessionBusyRepairFlow("entry")
     flow.hass, flow.handler, flow.flow_id = hass, DOMAIN, "flow"
     return flow, client, coord, hass
@@ -193,11 +199,24 @@ async def test_confirming_takes_the_session_over_then_refreshes():
     hass.config_entries.async_schedule_reload.assert_not_called()  # it was already set up
 
 
-async def test_an_access_point_still_waiting_for_its_first_refresh_is_set_up_right_away():
-    flow, client, coord, hass = make_flow(loaded=False, pending=True)
-    result = await flow.async_step_confirm({})
+async def test_a_leftover_connection_of_a_failed_set_up_is_never_used():
+    """After a failed attempt the cache can hold a connection whose network session is already closed."""
+    flow, stale, coord, hass = make_flow(loaded=False, pending=True, take_error=RuntimeError("Session is closed"))
+    session, client = fake_connection()
+    with patch.object(repairs, "async_create_clientsession", return_value=session), \
+            patch.object(repairs, "NetgearEax15Client", return_value=client):
+        result = await flow.async_step_confirm({})
     assert result["type"] == FlowResultType.CREATE_ENTRY
+    stale.async_take_over.assert_not_awaited()
+    client.async_take_over.assert_awaited_once()
     hass.config_entries.async_schedule_reload.assert_called_once_with("entry")
+
+
+async def test_a_connection_that_turns_out_to_be_closed_is_reported_not_raised():
+    flow, *_ = make_flow(take_error=RuntimeError("Session is closed"))
+    result = await flow.async_step_confirm({})
+    assert result["type"] == FlowResultType.ABORT and result["reason"] == "takeover_failed"
+    assert "Session is closed" in result["description_placeholders"]["error"]
 
 
 async def test_a_failed_take_over_aborts_with_the_reason_and_changes_nothing_else():
@@ -214,9 +233,69 @@ async def test_a_take_over_followed_by_a_silent_access_point_is_reported():
     assert result["type"] == FlowResultType.ABORT and result["reason"] == "takeover_failed"
 
 
-@pytest.mark.parametrize("kwargs", [dict(loaded=False), dict(takeover=False)])
+@pytest.mark.parametrize("kwargs", [dict(loaded=False, entry_data=None), dict(loaded=False, entry_data={"device_type": "wax"}),
+                                    dict(takeover=False)])
 async def test_nothing_is_offered_for_an_access_point_that_is_not_there_or_cannot_be_taken_over(kwargs):
     flow, client, *_ = make_flow(**kwargs)
     result = await flow.async_step_init()
     assert result["type"] == FlowResultType.ABORT and result["reason"] == "not_available"
     client.async_take_over.assert_not_awaited()
+
+
+# --- an entry that waits for its next set-up attempt (no connection exists) ------------------------------------------
+
+def fake_connection(take_error=None):
+    session = SimpleNamespace(detach=Mock())
+    client = SimpleNamespace(async_take_over=AsyncMock(side_effect=take_error), async_logout=AsyncMock())
+    return session, client
+
+
+async def test_a_waiting_entry_is_offered_the_take_over_too():
+    flow, client, *_ = make_flow(loaded=False)
+    result = await flow.async_step_init()
+    assert result["type"] == FlowResultType.FORM and result["step_id"] == "confirm"
+    client.async_take_over.assert_not_awaited()
+
+
+async def test_confirming_for_a_waiting_entry_takes_over_releases_the_session_and_sets_the_entry_up():
+    flow, _, _, hass = make_flow(loaded=False)
+    session, client = fake_connection()
+    order = []
+    client.async_take_over.side_effect = lambda: order.append("take over")
+    client.async_logout.side_effect = lambda: order.append("log out")
+    with patch.object(repairs, "async_create_clientsession", return_value=session), \
+            patch.object(repairs, "NetgearEax15Client", return_value=client) as make:
+        result = await flow.async_step_confirm({})
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert order == ["take over", "log out"]  # the session is given up at once, so the entry can log in itself
+    assert make.call_args.args == ("admin", "not-a-real-password", "192.0.2.20", 80, session)
+    hass.config_entries.async_schedule_reload.assert_called_once_with("entry")
+    session.detach.assert_called_once()
+
+
+@pytest.mark.parametrize("error", [ValueError("EAX15 did not answer"), aiohttp.ClientError("down"),
+                                   TimeoutError(), integration.NetgearAuthenticationError("EAX15 rejected credentials")])
+async def test_a_failed_take_over_of_a_waiting_entry_aborts_without_setting_anything_up(error):
+    flow, _, _, hass = make_flow(loaded=False)
+    session, client = fake_connection(take_error=error)
+    with patch.object(repairs, "async_create_clientsession", return_value=session), \
+            patch.object(repairs, "NetgearEax15Client", return_value=client):
+        result = await flow.async_step_confirm({})
+    assert result["type"] == FlowResultType.ABORT and result["reason"] == "takeover_failed"
+    client.async_logout.assert_not_awaited()
+    hass.config_entries.async_schedule_reload.assert_not_called()
+    session.detach.assert_called_once()
+
+
+async def test_the_real_hand_over_ends_the_other_session_and_leaves_the_extender_free_to_log_in(sim):
+    sim.session = ("someone-else", sim.now)  # another administrator is logged in
+    flow, _, _, hass = make_flow(loaded=False, entry_data={**ENTRY_DATA, "address": "127.0.0.1", "port": sim.server.port,
+                                                           "password": sim.password})
+    session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+    sim.sessions.append(session)
+    with patch.object(repairs, "async_create_clientsession", return_value=session):
+        result = await flow.async_step_confirm({})
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert sim.session is None  # taken over, then released
+    await client_for(sim).async_login()  # a normal login, as the set-up that follows would do
+    hass.config_entries.async_schedule_reload.assert_called_once_with("entry")
