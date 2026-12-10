@@ -131,7 +131,6 @@ class NetgearEax15Client(NetgearClient):
         self._client_count = None
         self.metrics = {"radios": {band: {} for band in _BANDS.values()}, "access_control": {}}
         self.leds = {}
-        self._led_trackers = 0
         self._led_observed = False
 
     async def _request(self, path, data=None, login=False):
@@ -278,8 +277,6 @@ class NetgearEax15Client(NetgearClient):
             extenders = (await self._read_devices()).get("extender")
             macs = [normalize_mac(item.get("mac", "")) for item in extenders if isinstance(item, dict)] if isinstance(extenders, list) else []
             self._mac = next((mac for mac in macs if _MAC.fullmatch(mac)), "")
-        if self._led_trackers:
-            await self._optional_led_read()
         firmware = str(status["version"].get("firmware_version") or "").strip()
         if not self._mac or not firmware:
             raise ValueError("EAX15 status is missing device identity")
@@ -357,14 +354,13 @@ class NetgearEax15Client(NetgearClient):
         return not self._led_observed
 
     def track_leds(self):
-        """Start reading the LED state (an LED switch is enabled)."""
-        self._led_trackers += 1
+        """No polling: the extender reports no LED state on current firmware; it is only read after a command."""
 
     def untrack_leds(self):
-        self._led_trackers = max(0, self._led_trackers - 1)
+        """Counterpart of track_leds."""
 
     async def _optional_led_read(self):
-        """Read the LED state; a failure or an empty answer keeps what is known and never breaks a refresh."""
+        """Read the LED state after a command; a failure or an empty answer keeps the commanded state."""
         try:
             result = await self._json("/refresh_led_state.aspx")
         except (aiohttp.ClientError, ValueError, TimeoutError):

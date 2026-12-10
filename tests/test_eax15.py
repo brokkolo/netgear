@@ -375,36 +375,25 @@ LED_EMPTY = {"led_state": "", "led_btn_state": "", "led_on": "", "led_light": ""
 
 
 @pytest.mark.parametrize("raw, expected", [("255", True), ("191", True), ("127", True), ("63", True), ("0", False)])
-async def test_a_reported_led_state_replaces_the_assumed_one(raw, expected):
-    client = make_client([LOGIN_PAGE, STATUS, UPDATE_OK, DEVICES, {**LED_EMPTY, "led_state": raw}], [{"status": "1"}])
-    client.track_leds()
+async def test_a_reported_led_state_replaces_the_commanded_one(raw, expected):
+    client = make_client([LOGIN_PAGE, LED_PAGE, {**LED_EMPTY, "led_state": raw}], [{"status": "1"}, {"status": "1"}])
     assert client.leds_assumed is True
-    await client.async_get_state()
+    await client.async_set_led("status", not expected)
     assert client.leds == {"status": expected}
     assert client.leds_assumed is False
 
 
-async def test_an_empty_led_answer_keeps_the_assumed_state():
-    client = make_client([LOGIN_PAGE, STATUS, UPDATE_OK, DEVICES, LED_EMPTY], [{"status": "1"}])
-    client.track_leds()
-    await client.async_get_state()
-    assert client.leds == {} and client.leds_assumed is True
-
-
-async def test_the_led_is_only_read_while_a_switch_is_enabled():
+async def test_the_led_is_never_polled_by_a_refresh():
     client = make_client([LOGIN_PAGE, STATUS, UPDATE_OK, DEVICES], [{"status": "1"}])
-    await client.async_get_state()  # a further GET would exhaust the fake session
-    client.track_leds()
-    client.untrack_leds()
-    client.untrack_leds()
-    assert client._led_trackers == 0
+    client.track_leds()  # a further GET would exhaust the fake session
+    await client.async_get_state()
+    assert client.leds == {}
 
 
-async def test_a_failing_led_read_never_breaks_the_refresh():
-    client = make_client([LOGIN_PAGE, STATUS, UPDATE_OK, DEVICES, "<html>not json</html>"], [{"status": "1"}])
-    client.track_leds()
-    state = await client.async_get_state()
-    assert state.firmware_version == "V1.0.3.36" and client.leds == {}
+async def test_a_failing_led_readback_does_not_undo_a_successful_command():
+    client = make_client([LOGIN_PAGE, LED_PAGE, "<html>not json</html>"], [{"status": "1"}, {"status": "1"}])
+    await client.async_set_led("status", True)
+    assert client.leds == {"status": True} and client.leds_assumed is True
 
 
 async def test_setting_the_led_reads_back_what_the_extender_reports():
