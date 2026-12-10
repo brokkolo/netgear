@@ -6,8 +6,8 @@ import aiohttp
 import pytest
 
 from custom_components.netgear_wax import client_wax214
-from custom_components.netgear_wax.client_wax214 import NetgearWax214Client, NetgearWax214V2Client
 from tests.test_wax214 import STOK, make_client, response
+from custom_components.netgear_wax.wax_pending import parse_changes
 from tests.test_wax_pending import GUEST_OFF, page
 
 pytestmark = pytest.mark.asyncio
@@ -15,6 +15,11 @@ pytestmark = pytest.mark.asyncio
 CHANGES_PAGE = page(*GUEST_OFF)
 REPLY_WITH_STEP = f"<html><script>apply_xhr.get('/cgi-bin/luci/;stok={STOK}/servicectl/restart/dhcp,wireless', null, f);</script></html>"
 BASE = f"/cgi-bin/luci/;stok={STOK}"
+
+
+def shown(document=CHANGES_PAGE):
+    """The (option, value) pairs of a pending list, as the client just staged them."""
+    return {(change.path, change.value) for change in parse_changes(document)}
 
 
 def overview(*live):
@@ -44,20 +49,15 @@ def paths(client):
     return [call.args[0].path_qs for call in client._session.get.call_args_list]
 
 
-async def test_only_the_original_revision_offers_pending_changes():
-    assert NetgearWax214Client.supports_pending_changes is True
-    assert getattr(NetgearWax214V2Client, "supports_pending_changes", False) is False
-
-
 async def test_nothing_pending_is_an_empty_list_after_one_request():
     client = logged_in([response("0")])
-    assert await client.async_pending_changes() == []
+    assert await client._read_pending() == []
     assert paths(client) == [f"{BASE}/admin/uci/changes_amount"]
 
 
 async def test_pending_changes_are_read_and_checked_against_the_aps_own_count():
     client = logged_in([response("3"), response(CHANGES_PAGE)])
-    changes = await client.async_pending_changes()
+    changes = await client._read_pending()
     assert [change.path for change in changes] == ["dhcp.guest.ignore", "wireless.wifi1.ath_count", "wireless.wifi1_ssid_3.disabled"]
     assert paths(client)[1] == f"{BASE}/admin/uci/changes"
 
@@ -66,7 +66,7 @@ async def test_pending_changes_are_read_and_checked_against_the_aps_own_count():
 async def test_a_list_that_is_not_fully_understood_is_never_returned(count, body):
     client = logged_in([response(count), response(body)])
     with pytest.raises(ValueError, match="pending"):
-        await client.async_pending_changes()
+        await client._read_pending()
 
 
 async def test_discarding_reverts_and_verifies_that_nothing_is_pending():
@@ -89,7 +89,7 @@ async def test_apply_follows_the_aps_own_sequence_and_confirms_from_the_running_
         response("/etc/config/network"), response("/etc/config/wireless"), response("finish"),
         response(overview("wifi0_ssid_2", "wifi1_ssid_1")),                      # guest SSID is off now
     ])
-    live = await client.async_apply_changes(expected_count=3)
+    live = await client.async_apply_changes(shown())
     assert live == {"wifi0_ssid_2", "wifi1_ssid_1"}  # the slots that are up with a real BSSID
     assert paths(client) == [
         f"{BASE}/admin/uci/changes_amount", f"{BASE}/admin/uci/changes",
@@ -103,14 +103,14 @@ async def test_apply_follows_the_aps_own_sequence_and_confirms_from_the_running_
 async def test_apply_refuses_when_nothing_is_pending():
     client = logged_in([response("0")])
     with pytest.raises(ValueError, match="no pending changes"):
-        await client.async_apply_changes()
+        await client.async_apply_changes(shown())
     assert paths(client) == [f"{BASE}/admin/uci/changes_amount"]
 
 
-async def test_apply_refuses_changes_that_are_not_the_ones_that_were_shown():
+async def test_apply_refuses_changes_that_are_not_the_ones_that_were_staged():
     client = logged_in([response("3"), response(CHANGES_PAGE)])
-    with pytest.raises(ValueError, match="not the ones that were shown"):
-        await client.async_apply_changes(expected_count=2)
+    with pytest.raises(ValueError, match="not the ones that were staged"):
+        await client.async_apply_changes(set(sorted(shown())[:2]))
     assert not any("saveapply" in path for path in paths(client))
 
 
@@ -123,7 +123,7 @@ async def test_the_restart_the_reply_asks_for_is_the_restart_that_is_sent(servic
     """A name or password change only restarts "wireless"; the reply decides, not a fixed string."""
     client = logged_in([response("3"), response(CHANGES_PAGE), response(""), response(reply_for(services)), response("OK"),
                         response("finish"), response(overview("wifi1_ssid_1"))])
-    await client.async_apply_changes()
+    await client.async_apply_changes(shown())
     restarts = [path for path in paths(client) if "servicectl/restart" in path]
     assert restarts == [f"{BASE}/servicectl/restart/{services}"]
 
@@ -132,7 +132,7 @@ async def test_the_restart_the_reply_asks_for_is_the_restart_that_is_sent(servic
 async def test_a_restart_naming_an_unknown_service_is_refused_and_nothing_is_restarted(services):
     client = logged_in([response("3"), response(CHANGES_PAGE), response(""), response(reply_for(services))])
     with pytest.raises(ValueError, match="unexpected restart"):
-        await client.async_apply_changes()
+        await client.async_apply_changes(shown())
     assert not any("servicectl" in path for path in paths(client))
 
 
@@ -140,7 +140,7 @@ async def test_a_reply_that_names_no_restart_still_activates_the_commit_with_the
     """The commit is never left inactive: without a named restart the DHCP and Wireless restart is sent."""
     client = logged_in([response("3"), response(CHANGES_PAGE), response(""), response("<html>committed</html>"), response("OK"),
                         response("finish"), response(overview("wifi1_ssid_1"))])
-    await client.async_apply_changes()
+    await client.async_apply_changes(shown())
     assert [path for path in paths(client) if "servicectl/restart" in path] == [f"{BASE}/servicectl/restart/dhcp,wireless"]
 
 
@@ -149,7 +149,7 @@ async def test_a_connection_error_on_the_restart_call_is_not_resent_and_the_poll
             aiohttp.ClientConnectionError(), response("finish"), response(overview("wifi1_ssid_1"))]
     client = logged_in([])
     client._session.get.side_effect = gets
-    await client.async_apply_changes()
+    await client.async_apply_changes(shown())
     assert sum("restart" in path for path in paths(client)) == 1
 
 
@@ -158,7 +158,7 @@ async def test_a_busy_ap_during_the_status_poll_is_tolerated():
             aiohttp.ClientConnectionError(), response("", status=500), response("finish"), response(overview("wifi1_ssid_1"))]
     client = logged_in([])
     client._session.get.side_effect = gets
-    await client.async_apply_changes()
+    await client.async_apply_changes(shown())
 
 
 async def test_an_apply_that_never_finishes_times_out_with_a_clear_error(monkeypatch):
@@ -167,7 +167,7 @@ async def test_an_apply_that_never_finishes_times_out_with_a_clear_error(monkeyp
     head = [response("3"), response(CHANGES_PAGE), response(""), response(REPLY_WITH_STEP), response("ok")]
     client._session.get.side_effect = lambda *a, **k: head.pop(0) if head else response("/etc/config/network")
     with pytest.raises(ValueError, match="did not finish applying"):
-        await client.async_apply_changes()
+        await client.async_apply_changes(shown())
 
 
 async def test_a_running_state_that_does_not_follow_is_reported_as_committed_but_not_active(monkeypatch):
@@ -177,13 +177,13 @@ async def test_a_running_state_that_does_not_follow_is_reported_as_committed_but
     # the guest SSID (wifi1_ssid_3) is still live although it was switched off
     client._session.get.side_effect = lambda *a, **k: head.pop(0) if head else response(overview("wifi1_ssid_3"))
     with pytest.raises(ValueError, match="running state did not follow"):
-        await client.async_apply_changes()
+        await client.async_apply_changes(shown())
 
 
 async def test_a_session_that_ends_in_the_middle_is_reported_and_the_apply_is_not_repeated():
     client = logged_in([response("3"), response(CHANGES_PAGE), response(""), response(status=403)])
     with pytest.raises(ValueError, match="session ended during the apply"):
-        await client.async_apply_changes()
+        await client.async_apply_changes(shown())
     assert client._logged_in is False
     assert sum("saveapply" in path for path in paths(client)) == 1
     assert not any("servicectl" in path for path in paths(client))
@@ -197,37 +197,11 @@ async def test_the_session_token_is_part_of_every_service_control_path():
     assert client._base_path("servicectl/status") == f"{BASE}/servicectl/status"
 
 
-async def test_staged_changes_are_only_read_during_a_refresh_while_a_sensor_tracks_them():
-    from tests.test_wax214 import STATUS, login_response
-    # untracked: the refresh never asks for the staged changes
-    client = make_client([response(STATUS), response("[[1, 3, 3, 3]]"), response("[]"), response({"uptime": 123})], [login_response()])
-    await client.async_get_state()
-    assert client.pending is None
-    assert not any("changes_amount" in path for path in paths(client))
-    # tracked: one extra, cheap request, and the list is kept
-    client = make_client([response(STATUS), response("[[1, 3, 3, 3]]"), response("[]"), response("3"), response(CHANGES_PAGE), response({"uptime": 123})], [login_response()])
-    client.track_pending()
-    await client.async_get_state()
-    assert [change.path for change in client.pending][-1] == "wireless.wifi1_ssid_3.disabled"
-    client.untrack_pending()
-    client.untrack_pending()
-    assert client._pending_trackers == 0
-
-
-async def test_a_failed_or_unreadable_staged_read_keeps_the_last_known_state():
-    client = logged_in([aiohttp.ClientConnectionError(), response("3"), response("<html>not understood</html>")])
-    client.pending = []
-    await client._refresh_pending()
-    assert client.pending == []
-    await client._refresh_pending()
-    assert client.pending == []
-
-
-async def test_a_successful_discard_and_apply_clear_the_cached_list():
+async def test_a_successful_discard_forgets_what_was_staged():
     client = logged_in([response(""), response(""), response("0")])
-    client.pending = [object()]
+    client._our_changes = {("wireless.wifi1_ssid_3.disabled", "1")}
     await client.async_discard_changes()
-    assert client.pending == []
+    assert not client._our_changes
 
 
 # -- the saved-but-not-running safeguard (client side) ---------------------------------------------
@@ -238,14 +212,14 @@ EXPECTED_OFF = {"wifi1_ssid_3": False}
 async def test_a_successful_apply_leaves_no_saved_but_not_running_record():
     client = logged_in([response("3"), response(CHANGES_PAGE), response(""), response(REPLY_WITH_STEP), response("OK"),
                         response("finish"), response(overview("wifi1_ssid_1"))])
-    await client.async_apply_changes()
+    await client.async_apply_changes(shown())
     assert client.inactive_commit is None
 
 
 async def test_an_unexpected_restart_after_the_commit_leaves_the_record_with_the_default_restart():
     client = logged_in([response("3"), response(CHANGES_PAGE), response(""), response(reply_for("firewall"))])
     with pytest.raises(ValueError, match="unexpected restart"):
-        await client.async_apply_changes()
+        await client.async_apply_changes(shown())
     assert client.inactive_commit == {"services": "dhcp,wireless", "expected": {"wifi1_ssid_3": False}, "names": {}, "hidden": {}, "scale": {}}
 
 
@@ -255,7 +229,7 @@ async def test_a_restart_that_never_finishes_leaves_the_record_with_the_services
     head = [response("3"), response(CHANGES_PAGE), response(""), response(reply_for("wireless")), response("ok")]
     client._session.get.side_effect = lambda *a, **k: head.pop(0) if head else response("/etc/config/network")
     with pytest.raises(ValueError, match="did not finish applying"):
-        await client.async_apply_changes()
+        await client.async_apply_changes(shown())
     assert client.inactive_commit == {"services": "wireless", "expected": {"wifi1_ssid_3": False}, "names": {}, "hidden": {}, "scale": {}}
 
 
@@ -265,33 +239,22 @@ async def test_a_running_state_that_does_not_follow_leaves_the_record(monkeypatc
     head = [response("3"), response(CHANGES_PAGE), response(""), response(REPLY_WITH_STEP), response("ok"), response("finish")]
     client._session.get.side_effect = lambda *a, **k: head.pop(0) if head else response(overview("wifi1_ssid_3"))
     with pytest.raises(ValueError, match="running state did not follow"):
-        await client.async_apply_changes()
+        await client.async_apply_changes(shown())
     assert client.inactive_commit is not None
 
 
 async def test_a_session_that_ends_after_the_commit_leaves_the_record():
     client = logged_in([response("3"), response(CHANGES_PAGE), response(""), response(REPLY_WITH_STEP), response(status=403)])
     with pytest.raises(ValueError, match="session ended during the apply"):
-        await client.async_apply_changes()
+        await client.async_apply_changes(shown())
     assert client.inactive_commit is not None
 
 
 async def test_a_failure_before_the_commit_leaves_no_record():
     client = logged_in([response("3"), response(CHANGES_PAGE), response(status=500)])
     with pytest.raises(aiohttp.ClientError):
-        await client.async_apply_changes()
+        await client.async_apply_changes(shown())
     assert client.inactive_commit is None
-
-
-async def test_activating_sends_the_missed_restart_confirms_and_clears_the_record():
-    client = logged_in([response("0"), response("OK"), response("finish"), response(overview("wifi1_ssid_1"))])
-    client.inactive_commit = {"services": "wireless", "expected": dict(EXPECTED_OFF)}
-    client._ssid_read_at = 123.0
-    live = await client.async_activate_commit()
-    assert live == {"wifi1_ssid_1"}
-    assert [path for path in paths(client) if "servicectl/restart" in path] == [f"{BASE}/servicectl/restart/wireless"]
-    assert not any("saveapply" in path for path in paths(client))  # nothing is committed again
-    assert client.inactive_commit is None and client._ssid_read_at is None
 
 
 async def test_activating_that_does_not_end_up_running_keeps_the_record(monkeypatch):
@@ -318,30 +281,6 @@ async def test_a_session_that_ends_during_the_activation_keeps_the_record():
     with pytest.raises(ValueError, match="session ended during the activation"):
         await client.async_activate_commit()
     assert client.inactive_commit is not None
-
-
-async def test_dismissing_clears_the_record_without_sending_anything():
-    client = logged_in([])
-    client.inactive_commit = {"services": "wireless", "expected": {}}
-    client.dismiss_inactive_commit()
-    assert client.inactive_commit is None
-    client._session.get.assert_not_called()
-
-
-@pytest.mark.parametrize("data,valid", [
-    ({"services": "wireless", "expected": {"wifi1_ssid_3": True}}, True),
-    ({"services": "dhcp,wireless", "expected": {}}, True),
-    ({"services": "network,dhcp,wireless", "expected": {"a": False}}, True),
-    ({"services": "firewall", "expected": {}}, False), ({"services": "wireless,firewall", "expected": {}}, False),
-    ({"services": "", "expected": {}}, False), ({"services": "wireless", "expected": {"a": "yes"}}, False),
-    ({"services": "wireless", "expected": {1: True}}, False), ({"services": "wireless"}, False), ({"expected": {}}, False),
-    ({"services": 5, "expected": {}}, False), (None, False), ("x", False), ([], False)])
-async def test_a_stored_record_is_trusted_only_when_it_is_valid(data, valid):
-    from custom_components.netgear_wax.client_wax214 import restore_inactive_commit
-    result = restore_inactive_commit(data)
-    assert (result is not None) is valid
-    if valid:
-        assert result == {"services": data["services"], "expected": data["expected"], "names": {}, "hidden": {}, "scale": {}} and result is not data
 
 
 # -- reading the running name and the saved hidden flag back after an apply ------------------------
@@ -417,16 +356,16 @@ async def test_a_full_apply_with_a_rename_waits_for_the_new_name():
     client = logged_in([response("1"), response(changes), response(""), response(reply_for("wireless")), response("OK"), response("finish"),
                         response(named_overview("wifi1_ssid_3", "test")), response(named_overview("wifi1_ssid_3", "Guest"))])
     client.ssid_config = {3: profile(band1=True)}
-    await client.async_apply_changes()
+    await client.async_apply_changes(shown(changes))
     assert client.inactive_commit is None
     assert paths(client).count(f"{BASE}/admin/status/overview?status=1") == 2
 
 
 async def test_the_saved_record_keeps_what_was_expected_so_an_activation_can_check_it_too():
-    client = logged_in([response("2"), response(page(("wireless.wifi1_ssid_3.ssid", "guest"), ("wireless.wifi1_ssid_3.hidden", "0"))),
-                        response(""), response(reply_for("firewall"))])
+    staged = page(("wireless.wifi1_ssid_3.ssid", "guest"), ("wireless.wifi1_ssid_3.hidden", "0"))
+    client = logged_in([response("2"), response(staged), response(""), response(reply_for("firewall"))])
     with pytest.raises(ValueError, match="unexpected restart"):
-        await client.async_apply_changes()
+        await client.async_apply_changes(shown(staged))
     assert client.inactive_commit["names"] == {"wifi1_ssid_3": "guest"} and client.inactive_commit["hidden"] == {"3": False}
 
 
@@ -436,15 +375,16 @@ async def test_activating_checks_the_name_and_the_hidden_flag_that_were_expected
     client.ssid_config = {3: profile(band1=True)}
     client.inactive_commit = {"services": "wireless", "expected": {}, "names": {"wifi1_ssid_3": "guest"}, "hidden": {"3": False}}
     await client.async_activate_commit()
-    assert client.inactive_commit is None and client.hidden == {3: False}
+    assert client.inactive_commit is None
 
 
 async def test_a_hidden_flag_that_is_not_as_requested_is_reported_and_keeps_the_reminder():
-    client = logged_in([response("1"), response(page(("wireless.wifi1_ssid_3.hidden", "0"))), response(""), response(reply_for("wireless")),
+    staged = page(("wireless.wifi1_ssid_3.hidden", "0"))
+    client = logged_in([response("1"), response(staged), response(""), response(reply_for("wireless")),
                         response("OK"), response("finish"), response(overview("wifi1_ssid_1")), response(dialog_page(number=3, hidden="1"))])
     client.ssid_config = {3: profile(band1=True)}
     with pytest.raises(ValueError, match="visibility is not as requested"):
-        await client.async_apply_changes()
+        await client.async_apply_changes(shown(staged))
     assert client.inactive_commit is not None
 
 
@@ -457,7 +397,6 @@ async def test_a_hidden_flag_that_cannot_be_read_back_is_skipped_not_failed(gets
     client = logged_in(gets)
     client.ssid_config = config
     await client._verify_hidden({"3": False})
-    assert client.hidden == {}
 
 
 async def test_nothing_is_read_when_no_hidden_flag_changed():
@@ -468,42 +407,18 @@ async def test_nothing_is_read_when_no_hidden_flag_changed():
     client._session.get.assert_not_called()
 
 
-@pytest.mark.parametrize("extra,valid", [
-    ({}, True), ({"names": {"wifi1_ssid_3": "guest"}, "hidden": {"3": False}}, True),
-    ({"names": {"wifi1_ssid_3": 5}}, False), ({"names": ["x"]}, False), ({"hidden": {"3": "no"}}, False),
-    ({"hidden": {"x": True}}, False), ({"hidden": {3: True}}, False)])
-async def test_the_stored_names_and_hidden_flags_are_validated(extra, valid):
-    from custom_components.netgear_wax.client_wax214 import restore_inactive_commit
-    result = restore_inactive_commit({"services": "wireless", "expected": {"wifi1_ssid_3": True}, **extra})
-    assert (result is not None) is valid
-    if valid:
-        assert result["names"] == extra.get("names", {}) and result["hidden"] == extra.get("hidden", {})
-
-
 # -- hard cases: a lost commit reply, a session that ends while waiting, a poll that fails ---------------
 
-from unittest.mock import AsyncMock, Mock  # noqa: E402
+from unittest.mock import AsyncMock
 
 from custom_components.netgear_wax.client_wax220 import _SessionExpired  # noqa: E402
-
-
-async def test_a_lost_reply_to_the_commit_is_recognised_from_the_aps_own_list():
-    seen = Mock()
-    client = logged_in([response("3"), response(CHANGES_PAGE), response(""), aiohttp.ClientConnectionError(), response("0")])
-    client.inactive_commit_changed = seen
-    with pytest.raises(ValueError, match="reply was lost"):
-        await client.async_apply_changes(expected_count=3)
-    assert client.inactive_commit and client.inactive_commit["services"] == "dhcp,wireless"  # the reminder exists
-    assert client.inactive_commit["expected"] == {"wifi1_ssid_3": False}
-    seen.assert_called_once()                                    # and was announced at once, to be saved
-    assert not any("servicectl" in path for path in paths(client))  # nothing was restarted
 
 
 async def test_a_commit_that_the_ap_never_accepted_leaves_no_reminder():
     client = logged_in([response("3"), response(CHANGES_PAGE), response(""), aiohttp.ClientConnectionError(),
                         response("3"), response(CHANGES_PAGE)])
     with pytest.raises(aiohttp.ClientError, match="management request failed"):
-        await client.async_apply_changes()
+        await client.async_apply_changes(shown())
     assert client.inactive_commit is None                         # the changes are still waiting, as they were
 
 
@@ -511,24 +426,15 @@ async def test_an_unreadable_list_after_a_lost_reply_is_treated_as_committed():
     client = logged_in([response("3"), response(CHANGES_PAGE), response(""), aiohttp.ClientConnectionError(),
                         aiohttp.ClientConnectionError()])
     with pytest.raises(ValueError, match="reply was lost"):
-        await client.async_apply_changes()
+        await client.async_apply_changes(shown())
     assert client.inactive_commit is not None                      # a reminder that can be cleared beats a forgotten commit
-
-
-async def test_the_reminder_is_announced_the_moment_it_is_set_and_when_it_is_cleared():
-    announced = []
-    client = logged_in([response("3"), response(CHANGES_PAGE), response(""), response(REPLY_WITH_STEP), response("ok"),
-                        response("finish"), response(overview("wifi0_ssid_2", "wifi1_ssid_1"))])
-    client.inactive_commit_changed = lambda: announced.append(client.inactive_commit is not None)
-    await client.async_apply_changes()
-    assert announced == [True, False]                              # set after the commit, cleared once it is running
 
 
 async def test_a_session_that_ends_while_waiting_for_the_restart_is_renewed_and_the_restart_is_not_resent():
     client = logged_in([response("3"), response(CHANGES_PAGE), response(""), response(REPLY_WITH_STEP), response("ok"),
                         response(status=403), response("finish"), response(overview("wifi0_ssid_2", "wifi1_ssid_1"))])
     client.async_login = AsyncMock()
-    live = await client.async_apply_changes()
+    live = await client.async_apply_changes(shown())
     assert live == {"wifi0_ssid_2", "wifi1_ssid_1"}
     client.async_login.assert_awaited_once()                       # one fresh login
     assert sum("servicectl/restart" in path for path in paths(client)) == 1
@@ -539,42 +445,28 @@ async def test_a_session_that_ends_again_straight_after_a_new_login_is_still_rep
                         response(status=403), response(status=403)])
     client.async_login = AsyncMock()
     with pytest.raises(ValueError, match="session ended during the apply"):
-        await client.async_apply_changes()
+        await client.async_apply_changes(shown())
     assert client.inactive_commit is not None                      # committed: the reminder stays
 
 
 async def test_failed_or_unreadable_status_polls_while_confirming_are_waited_out():
     client = logged_in([response("3"), response(CHANGES_PAGE), response(""), response(REPLY_WITH_STEP), response("ok"), response("finish"),
                         aiohttp.ClientConnectionError(), response("<html>not json</html>"), response(overview("wifi0_ssid_2", "wifi1_ssid_1"))])
-    assert await client.async_apply_changes() == {"wifi0_ssid_2", "wifi1_ssid_1"}
+    assert await client.async_apply_changes(shown()) == {"wifi0_ssid_2", "wifi1_ssid_1"}
 
 
 async def test_a_list_that_differs_in_content_although_the_count_matches_is_never_applied():
     client = logged_in([response("3"), response(CHANGES_PAGE)])
-    shown = {("wireless.wifi1_ssid_3.disabled", "1"), ("wireless.wifi1.ath_count", "1"), ("dhcp.guest.ignore", "0")}  # one value differs
-    with pytest.raises(ValueError, match="not the ones that were shown"):
-        await client.async_apply_changes(expected_count=3, expected_changes=shown)
+    staged = {("wireless.wifi1_ssid_3.disabled", "1"), ("wireless.wifi1.ath_count", "1"), ("dhcp.guest.ignore", "0")}  # one value differs
+    with pytest.raises(ValueError, match="not the ones that were staged"):
+        await client.async_apply_changes(staged)
     assert not any("saveapply" in path for path in paths(client))
 
 
-async def test_the_exact_list_that_was_shown_is_applied():
+async def test_the_exact_list_that_was_staged_is_applied():
     client = logged_in([response("3"), response(CHANGES_PAGE), response(""), response(REPLY_WITH_STEP), response("ok"),
                         response("finish"), response(overview("wifi0_ssid_2", "wifi1_ssid_1"))])
-    shown = {(change.path, change.value) for change in parse_changes(CHANGES_PAGE)}
-    assert await client.async_apply_changes(expected_count=3, expected_changes=shown)
-
-
-async def test_when_the_last_reader_of_the_pending_list_goes_away_the_list_is_unknown_and_not_empty():
-    client = make_client()
-    client.pending = []
-    client.track_pending()
-    client.track_pending()
-    client.untrack_pending()
-    assert client.pending == []                                    # someone still reads it
-    client.untrack_pending()
-    assert client.pending is None
-    client.untrack_pending()                                       # more stops than starts is harmless
-    assert client.pending is None
+    assert await client.async_apply_changes(shown())
 
 
 async def test_a_verification_read_whose_session_ended_logs_in_once_more_and_a_failing_login_only_skips_it():
@@ -587,9 +479,8 @@ async def test_a_verification_read_whose_session_ended_logs_in_once_more_and_a_f
         if isinstance(answer, Exception):
             raise answer
         return answer
-    cache = {}
-    await client._verify_setting({3: True}, read_state, cache, "x")
-    assert cache == {3: True} and client.async_login.await_count == 1
+    await client._verify_setting({3: True}, read_state, "x")
+    assert client.async_login.await_count == 1
     client.async_login = AsyncMock(side_effect=ValueError("busy"))
     answers[:] = [_SessionExpired()]
-    await client._verify_setting({3: True}, read_state, cache, "x")  # skipped, not an error
+    await client._verify_setting({3: True}, read_state, "x")  # skipped, not an error

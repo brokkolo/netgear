@@ -17,11 +17,6 @@ _PATH = re.compile(r"(wireless|dhcp|network)\.([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)")
 _SSID_SLOT = re.compile(r"wifi([01])_ssid_(\d+)")
 # Anything that looks like a secret is never kept: only the fact that it changes is reported.
 _SECRET_OPTION = re.compile(r"key|pass|psk|secret|pwd", re.I)
-_BANDS = {"0": "2.4 GHz", "1": "5 GHz"}
-_SCALE_NAMES = {"0": "Full", "1": "Half", "2": "Quarter"}
-
-RESTART_WARNING = "Applying restarts the Wi-Fi and DHCP services on this access point: every client is disconnected."
-
 
 class Change(NamedTuple):
     """One staged option. ``value`` is None for secrets."""
@@ -67,123 +62,6 @@ def parse_changes(document):
         text = unescape(value).strip()
         changes.append(Change(config, section, option, None if _SECRET_OPTION.search(option) else text))
     return changes
-
-
-def _slot(section):
-    match = _SSID_SLOT.fullmatch(section)
-    return (match[1], int(match[2])) if match else None
-
-
-def _profile_name(number, names):
-    """The name of an SSID profile (one name for both bands), or ``SSID <n>`` when it is not known."""
-    names = names or {}
-    return names.get(f"wifi1_ssid_{number}") or names.get(f"wifi0_ssid_{number}") or f"SSID {number}"
-
-
-def _label(slot, names):
-    band, number = slot
-    return f"{_profile_name(number, names)} ({_BANDS[band]})"
-
-
-def describe_changes(changes, names=None):
-    """Explain the staged changes in plain words.
-
-    Returns ``{"count": n, "lines": [...], "extras": [...], "warnings": [...]}``. ``lines`` is what was
-    asked for, each starting with its action and one line per setting (the AP stores a name, a password,
-    a hidden flag or a block once per band; they are shown once per profile). ``extras`` is what the access
-    point adds by itself. ``count`` is the number of things the user changed, not the AP's option count.
-    ``names`` maps slots such as ``wifi1_ssid_3`` to SSID names. Secret values never appear.
-    """
-    lines, extras, warnings, seen = [], [], [], set()
-
-    def warn(text):
-        if text not in warnings:
-            warnings.append(text)
-
-    def once(*key):
-        if key in seen:
-            return False
-        seen.add(key)
-        return True
-
-    for change in changes:
-        slot = _slot(change.section)
-        value = change.value
-        number = slot[1] if slot else None
-        profile = _profile_name(number, names) if slot else None
-        if slot and change.option == "disabled" and not change.secret:
-            if value == "1":
-                lines.append(f"Switch OFF: {_label(slot, names)}")
-                warn("Devices on a switched-off network lose Wi-Fi.")
-            else:
-                lines.append(f"Switch ON: {_label(slot, names)}")
-        elif change.config == "wireless" and re.fullmatch(r"wifi[01]", change.section) and change.option == "ath_count":
-            band = _BANDS[change.section[-1]]
-            if value == "0":
-                lines.append(f"Turn OFF the {band} radio (no active network left)")
-                warn("Every network on that band goes off.")
-            else:
-                extras.append(f"The {band} radio keeps {value} active network{'' if value == '1' else 's'}")
-        elif (change.config == "wireless" and change.section in ("wifi0", "wifi1") and change.option == "tpscale"
-              and value in ("0", "1", "2")):
-            band = _BANDS[change.section[-1]]
-            lines.append(f"Transmit power scale ({band}): {_SCALE_NAMES[value]}")
-            if value != "0":
-                warn("A lower transmit power shortens the Wi-Fi range; far devices may lose the connection.")
-        elif slot and change.option == "hidden":
-            if once("hidden", number):
-                hidden = value == "1"
-                lines.append(f"{'Hide' if hidden else 'Show'} the network name: {profile}")
-                if hidden:
-                    warn("Devices must join a hidden network by typing its exact name.")
-        elif slot and change.option == "ssid":
-            if once("ssid", number):
-                old = f"SSID {number}" if profile.lower() == str(value).lower() else profile
-                lines.append(f"Rename: {old} to {value}")
-                warn("Devices saved under the old name will not reconnect until they join the new name.")
-        elif slot and change.option == "denymaclist":
-            if once("block", number, value):
-                lines.append(f"Block client {value} on {profile}")
-                warn("A block is persistent: it stays until it is removed.")
-        elif slot and change.option == "macfilter":
-            if once("macfilter", number, value):
-                extras.append(f"MAC filter mode on {profile}: {value}")
-        elif slot and change.secret:
-            if once("password", number):
-                lines.append(f"Change the password of: {profile}")
-                warn("Every device must reconnect with the new password.")
-        elif change.config == "dhcp" and change.section == "guest" and change.option == "ignore":
-            extras.append("Guest network addressing (DHCP) is switched " + ("off" if value == "1" else "on"))
-        else:
-            shown = f"{change.path} (value hidden)" if change.secret else f"{change.path} = {value}"
-            lines.append(f"Other change: {shown}")
-            warn("Some changes were not made by Home Assistant; check them before applying.")
-    warn(RESTART_WARNING)
-    return {"count": len(lines) or len(extras), "lines": lines, "extras": extras, "warnings": warnings}
-
-
-def describe_commit(commit, names=None):
-    """The changes that were saved but are not running yet, in the same plain words as the Apply screen.
-
-    ``commit`` is the record kept after a commit (see ``expected_*`` below). A password change is not part of
-    it, because its value is never kept, so it cannot be listed.
-    """
-    commit = commit or {}
-    lines, renamed = [], set()
-    for slot, live in sorted((commit.get("expected") or {}).items()):
-        if match := _SSID_SLOT.fullmatch(slot):
-            lines.append(f"Switch {'ON' if live else 'OFF'}: {_label((match[1], int(match[2])), names)}")
-    for slot, name in sorted((commit.get("names") or {}).items()):
-        if (match := _SSID_SLOT.fullmatch(slot)) and match[2] not in renamed:
-            renamed.add(match[2])
-            profile = _profile_name(int(match[2]), names)
-            lines.append(f"Rename: {f'SSID {match[2]}' if profile.lower() == str(name).lower() else profile} to {name}")
-    for number, hidden in sorted((commit.get("hidden") or {}).items(), key=lambda item: int(item[0])):
-        lines.append(f"{'Hide' if hidden else 'Show'} the network name: {_profile_name(int(number), names)}")
-    for radio, scale in sorted((commit.get("scale") or {}).items()):
-        if radio in ("wifi0", "wifi1") and scale in _SCALE_NAMES:
-            lines.append(f"Transmit power scale ({_BANDS[radio[-1]]}): {_SCALE_NAMES[scale]}")
-    return lines
 
 
 def _plain_options(changes, option):

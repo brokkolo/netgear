@@ -140,21 +140,6 @@ def test_a_missing_or_wrong_flag_or_a_vanished_earlier_change_is_unacceptable():
     assert not staged_delta_ok(earlier, parse_changes(page(("wireless.wifi1_ssid_2.hidden", "0"), *GUEST_OFF)), 3, "1", False)
 
 
-def test_names_come_from_the_configuration_for_both_bands_and_running_names_win():
-    from types import SimpleNamespace
-    from custom_components.netgear_wax.wax_ssid import names_for, slot_names
-    slots = parse_ssid_config(AP)
-    names = slot_names(slots)
-    assert names["wifi1_ssid_3"] == names["wifi0_ssid_3"] == "NETGEAR123456_3"
-    assert len(names) == 8
-    client = SimpleNamespace(ssid_config=slots, metrics={"networks": {"wifi1_ssid_1": {"ssid": "Renamed live"}}})
-    result = names_for(client)
-    assert result["wifi1_ssid_1"] == "Renamed live"           # the running name takes precedence
-    assert result["wifi1_ssid_3"] == "NETGEAR123456_3"        # an SSID that is off still has its name
-    assert names_for(SimpleNamespace()) == {}                 # nothing known yet
-    assert names_for(SimpleNamespace(ssid_config=None, metrics={})) == {}
-
-
 # -- renaming ------------------------------------------------------------------------------------
 
 
@@ -326,24 +311,6 @@ def test_a_password_change_is_accepted_only_when_it_is_the_key_options_on_both_b
     assert not password_delta_ok([], mixed, 3)
 
 
-def test_a_profile_that_is_off_keeps_its_old_name_in_the_descriptions_while_a_rename_is_staged():
-    from types import SimpleNamespace
-    from custom_components.netgear_wax.wax_ssid import names_for
-    from custom_components.netgear_wax.wax_pending import describe_changes, parse_changes
-    from tests.test_wax_pending import page
-    slots = parse_ssid_config(AP.replace("NETGEAR123456_3", "Visitors"))  # the saved list now holds the staged name
-    client = SimpleNamespace(ssid_config=slots, metrics={"networks": {}}, known_names={3: "Guest"})
-    names = names_for(client)
-    assert names["wifi1_ssid_3"] == names["wifi0_ssid_3"] == "Guest"   # not running: the last saved name
-    changes = parse_changes(page(("wireless.wifi0_ssid_3.ssid", "visitors"), ("wireless.wifi1_ssid_3.ssid", "visitors")))
-    assert describe_changes(changes, names)["lines"] == ["Rename: Guest to visitors"]
-    # without the remembered name the old name is unknown and the generic label is used
-    assert describe_changes(changes, names_for(SimpleNamespace(ssid_config=slots, metrics={"networks": {}})))["lines"] == ["Rename: SSID 3 to visitors"]
-    # a running network still wins
-    running = SimpleNamespace(ssid_config=slots, metrics={"networks": {"wifi1_ssid_3": {"ssid": "Live"}}}, known_names={3: "Guest"})
-    assert names_for(running)["wifi1_ssid_3"] == "Live"
-
-
 # -- the access point's internal interfaces (management, TDMA, mesh, ...) are never profiles ---------
 
 INTERNAL = (
@@ -361,16 +328,3 @@ def test_internal_interfaces_on_the_wireless_page_are_not_profiles():
     assert all("mgmt" not in slot.name and "tdma" not in slot.name for slot in with_internal.values())
 
 
-def test_internal_interfaces_are_ignored_by_names_the_expectations_and_the_descriptions():
-    from types import SimpleNamespace
-    from custom_components.netgear_wax.wax_pending import describe_changes, expected_hidden, expected_names, expected_runtime, expected_scale, parse_changes
-    from custom_components.netgear_wax.wax_ssid import names_for
-    from tests.test_wax_pending import page
-    client = SimpleNamespace(ssid_config=parse_ssid_config(AP), known_names={}, metrics={"networks": {
-        "wifi0_ssid_management_1": {"ssid": "mgmt-net"}, "wifi1_ssid_tdma_1": {"ssid": "tdma-net"}, "wifi0_ssid_mgmt": {"ssid": "x"}}})
-    assert set(names_for(client)) == {f"wifi{band}_ssid_{n}" for band in "01" for n in range(1, 5)}
-    changes = parse_changes(page(("wireless.wifi0_ssid_management_1.disabled", "1"), ("wireless.wifi1_ssid_tdma_1.ssid", "tdma"),
-                                 ("wireless.wifi0_ssid_mgmt.hidden", "1")))
-    assert expected_runtime(changes) == {} and expected_names(changes) == {} and expected_hidden(changes) == {} and expected_scale(changes) == {}
-    lines = describe_changes(changes)["lines"]
-    assert len(lines) == 3 and all(line.startswith("Other change:") for line in lines)  # shown honestly, never as a profile

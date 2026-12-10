@@ -29,7 +29,7 @@ from .const import (
     CONF_STATUS_INTERVAL, CONF_CLIENTS_INTERVAL, CONF_FIRMWARE_INTERVAL,
     DEFAULT_STATUS_INTERVAL, DEFAULT_CLIENTS_INTERVAL, DEFAULT_FIRMWARE_INTERVAL,
     CONF_TRACKED_CLIENTS, CONF_DISCONNECT_GRACE, DEFAULT_DISCONNECT_GRACE, DEVICE_TRACKER,
-    BINARY_SENSOR, BUTTON, SELECT, SWITCH, TEXT, UPDATE,
+    BINARY_SENSOR, BUTTON, SWITCH, UPDATE,
     CONF_DEVICE_TYPE,
     CONF_PASSWORD,
     CONF_USERNAME,
@@ -434,16 +434,11 @@ class NetgearOptionsFlowHandler(config_entries.OptionsFlow):
                         "wax214": NetgearWax214Client, "wax214v2": NetgearWax214V2Client}.get(
                             self.config_entry.data.get(CONF_DEVICE_TYPE, "wax"), NetgearWaxClient)
         unsupported = {BINARY_SENSOR}
-        platform_capabilities = (
-            (BUTTON, ("supports_reboot",)),
-            (SWITCH, ("supports_ssid_control", "supports_led_control")),
-            (UPDATE, ("supports_firmware",)),
-            (TEXT, ("supports_ssid_staging",)),
-            (SELECT, ("supports_power_scale",)),
-        )
-        for platform, capabilities in platform_capabilities:
-            if not any(getattr(client_class, capability, False) for capability in capabilities):
+        for platform, capability in ((BUTTON, "supports_reboot"), (UPDATE, "supports_firmware")):
+            if not getattr(client_class, capability):
                 unsupported.add(platform)
+        if not (client_class.supports_ssid_control or getattr(client_class, "supports_led_control", False)):
+            unsupported.add(SWITCH)
         intervals = {
             CONF_STATUS_INTERVAL: (DEFAULT_STATUS_INTERVAL, 10, 3600),
             CONF_CLIENTS_INTERVAL: (DEFAULT_CLIENTS_INTERVAL, 30, 86400),

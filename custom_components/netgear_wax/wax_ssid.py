@@ -14,7 +14,6 @@ from typing import NamedTuple
 SLOTS = (1, 2, 3, 4)      # the page offers an Enabled box for these four SSIDs
 ALL_SLOTS = range(1, 9)   # but it submits a flag for eight slots and both bands
 BANDS = ("0", "1")        # wifi0 = 2.4 GHz, wifi1 = 5 GHz
-BAND_NAMES = {"0": "2.4 GHz", "1": "5 GHz"}
 
 _NAME = re.compile(r'"cbid\.wireless\.wifix_ssid_(\d)\.ssid"\s*;\s*var\s+ssid\s*=\s*repSpecHTML\(\s*"((?:[^"\\]|\\.)*)"\s*,\s*1\s*\)')
 _GUEST = re.compile(r"var\s+gn_value\s*=\s*'([^']*)'\s*\|\|")
@@ -124,34 +123,6 @@ def staged_delta_ok(before, after, number, band, enabled):
                      allow=lambda path: path == own or bool(_ALLOWED_EXTRAS.fullmatch(path)))
 
 
-def slot_names(slots):
-    """Map every SSID slot (``wifi0_ssid_1`` ...) to the configured name, for both bands."""
-    return {f"wifi{band}_ssid_{number}": slot.name for number, slot in (slots or {}).items() for band in BANDS}
-
-
-def names_for(client):
-    """SSID names for descriptions, one name per profile (it is the same on both bands).
-
-    The name of a running network wins (it is what the profile is called now, even if a new name is
-    staged). A profile that is off has no running network, so its last saved name is used (it stays known
-    while a new one is staged); failing that the configured name, because an SSID that is off still has one.
-    """
-    names = slot_names(getattr(client, "ssid_config", None))
-    for number, name in (getattr(client, "known_names", None) or {}).items():
-        for band in BANDS:
-            if f"wifi{band}_ssid_{number}" in names:
-                names[f"wifi{band}_ssid_{number}"] = name
-    live = {}
-    for slot, info in ((getattr(client, "metrics", None) or {}).get("networks") or {}).items():
-        match = re.fullmatch(r"wifi[01]_ssid_(\d+)", slot)
-        if match:
-            live.setdefault(match[1], info["ssid"])
-    for number, name in live.items():
-        for band in BANDS:
-            names[f"wifi{band}_ssid_{number}"] = name
-    return names
-
-
 def validate_ssid_name(name):
     """A network name the AP accepts: 1 to 32 bytes, no control characters, no edge spaces."""
     if not isinstance(name, str) or not name or name != name.strip():
@@ -193,7 +164,6 @@ def rename_delta_ok(before, after, number, name):
 # and a password body on a WPA2 guest profile (sending the current key back changed nothing).
 
 _PSK_MODE = "psk2"  # the only security mode the password body has been verified for
-_PASSWORD_PATHS = re.compile(r"wireless\.wifi([01])_ssid_(\d)\.(key|sae_password)")
 
 
 class _DialogFields(HTMLParser):

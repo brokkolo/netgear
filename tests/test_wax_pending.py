@@ -3,7 +3,7 @@
 import pytest
 
 from custom_components.netgear_wax.wax_pending import (
-    RESTART_WARNING, Change, describe_changes, expected_runtime, parse_changes,
+    Change, expected_runtime, parse_changes,
 )
 
 LEGEND = (
@@ -73,66 +73,6 @@ def test_secret_values_are_dropped_at_parse_time(option):
     assert "hunter2" not in repr(changes)
 
 
-def test_a_password_change_is_reported_once_and_never_shows_the_value():
-    changes = parse_changes(page(
-        ("wireless.wifi0_ssid_3.key", "hunter2-secret"), ("wireless.wifi0_ssid_3.sae_password", "hunter2-secret"),
-        ("wireless.wifi1_ssid_3.key", "hunter2-secret"), ("wireless.wifi1_ssid_3.sae_password", "hunter2-secret"),
-    ))
-    result = describe_changes(changes, {"wifi0_ssid_3": "Guest", "wifi1_ssid_3": "Guest"})
-    assert "hunter2" not in repr(result)
-    assert result["lines"] == ["Change the password of: Guest"]  # one line, although the AP stores it four times
-    assert result["count"] == 1
-    assert "Every device must reconnect with the new password." in result["warnings"]
-
-
-def test_guest_off_is_explained_with_warnings_and_the_restart_notice_last():
-    result = describe_changes(parse_changes(page(*GUEST_OFF)), {"wifi1_ssid_3": "Guest"})
-    assert result["lines"] == ["Switch OFF: Guest (5 GHz)"]
-    assert result["extras"] == ["Guest network addressing (DHCP) is switched off", "The 5 GHz radio keeps 1 active network"]
-    assert result["warnings"][0] == "Devices on a switched-off network lose Wi-Fi."
-    assert result["warnings"][-1] == RESTART_WARNING
-
-
-def test_a_band_with_no_active_network_is_flagged_as_the_whole_radio_going_off():
-    result = describe_changes(parse_changes(page(("wireless.wifi1.ath_count", "0"))))
-    assert result["lines"] == ["Turn OFF the 5 GHz radio (no active network left)"]
-    assert result["extras"] == []
-    assert "Every network on that band goes off." in result["warnings"]
-
-
-def test_other_changes_are_described_hide_rename_block_and_unknown_ones():
-    changes = parse_changes(page(
-        ("wireless.wifi1_ssid_3.hidden", "1"), ("wireless.wifi1_ssid_3.ssid", "newname"),
-        ("wireless.wifi1_ssid_3.denymaclist", "02:aa:bb:cc:dd:ee"), ("wireless.wifi1_ssid_3.macfilter", "deny"),
-        ("network.lan.ipaddr", "192.0.2.9"),
-    ))
-    described = describe_changes(changes)
-    assert described["lines"] == [
-        "Hide the network name: SSID 3",
-        "Rename: SSID 3 to newname",
-        "Block client 02:aa:bb:cc:dd:ee on SSID 3",
-        "Other change: network.lan.ipaddr = 192.0.2.9",
-    ]
-    assert described["extras"] == ["MAC filter mode on SSID 3: deny"]
-    assert described["count"] == 4
-    warnings = describe_changes(changes)["warnings"]
-    assert "Some changes were not made by Home Assistant; check them before applying." in warnings
-
-
-def test_a_secret_in_an_unrecognised_place_still_hides_its_value():
-    changes = parse_changes(page(("network.lan.password", "topsecret")))
-    result = describe_changes(changes)
-    assert "topsecret" not in repr(result)
-    assert result["lines"] == ["Other change: network.lan.password (value hidden)"]
-
-
-def test_switching_a_network_on_and_showing_its_name_are_described_as_actions():
-    result = describe_changes(parse_changes(page(("wireless.wifi0_ssid_2.disabled", "0"), ("wireless.wifi0_ssid_2.hidden", "0"))),
-                              {"wifi0_ssid_2": "Home"})
-    assert result["lines"] == ["Switch ON: Home (2.4 GHz)", "Show the network name: Home"]  # a name is not per band
-    assert result["extras"] == []
-
-
 def test_the_expected_runtime_follows_the_disabled_flags_only():
     changes = parse_changes(page(("wireless.wifi1_ssid_3.disabled", "1"), ("wireless.wifi0_ssid_2.disabled", "0"),
                                  ("wireless.wifi1.ath_count", "1"), ("wireless.wifi1_ssid_3.hidden", "1")))
@@ -140,31 +80,3 @@ def test_the_expected_runtime_follows_the_disabled_flags_only():
     assert expected_runtime([]) == {}
 
 
-def test_a_setting_the_ap_records_once_per_band_is_shown_once_per_profile():
-    both = parse_changes(page(
-        ("wireless.wifi0_ssid_3.hidden", "1"), ("wireless.wifi1_ssid_3.hidden", "1"),
-        ("wireless.wifi0_ssid_3.ssid", "test"), ("wireless.wifi1_ssid_3.ssid", "test"),
-        ("wireless.wifi0_ssid_3.denymaclist", "02:aa:bb:cc:dd:ee"), ("wireless.wifi1_ssid_3.denymaclist", "02:aa:bb:cc:dd:ee"),
-        ("wireless.wifi0_ssid_3.macfilter", "deny"), ("wireless.wifi1_ssid_3.macfilter", "deny"),
-        *[(f"wireless.wifi{b}_ssid_3.{o}", "secret-value") for b in "01" for o in ("key", "sae_password")]))
-    result = describe_changes(both, {"wifi0_ssid_3": "Guest", "wifi1_ssid_3": "Guest"})
-    assert result["lines"] == ["Hide the network name: Guest", "Rename: Guest to test",
-                               "Block client 02:aa:bb:cc:dd:ee on Guest", "Change the password of: Guest"]
-    assert result["extras"] == ["MAC filter mode on Guest: deny"]
-    assert result["count"] == 4 and "secret-value" not in repr(result)
-
-
-def test_a_rename_names_the_profile_as_it_is_called_now_and_never_says_rename_x_to_x():
-    changes = parse_changes(page(("wireless.wifi1_ssid_3.ssid", "newname"), ("wireless.wifi0_ssid_3.ssid", "newname")))
-    assert describe_changes(changes, {"wifi1_ssid_3": "Guest"})["lines"] == ["Rename: Guest to newname"]
-    # when the only name known is the staged one, the profile is named by its number instead
-    assert describe_changes(changes, {"wifi1_ssid_3": "NewName"})["lines"] == ["Rename: SSID 3 to newname"]
-
-
-def test_the_count_is_what_the_user_changed_not_the_access_points_option_count():
-    guest_off = parse_changes(page(*GUEST_OFF))  # three options on the AP
-    result = describe_changes(guest_off)
-    assert result["count"] == 1 and len(guest_off) == 3
-    only_automatic = parse_changes(page(("dhcp.guest.ignore", "1")))
-    assert describe_changes(only_automatic)["count"] == 1  # never reported as zero while something waits
-    assert describe_changes([])["count"] == 0

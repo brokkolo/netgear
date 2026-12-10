@@ -357,13 +357,13 @@ persistent block that only takes effect through Save & Apply.
 
 #### Changing Wi-Fi settings (original WAX214, optional)
 
-The original WAX214 can change a few Wi-Fi settings from Home Assistant: switch
-a network on or off per band, hide its name, rename it, set a new WPA2 password
-and set the transmit power. These entities are all **disabled by default**. A
-change is only *staged* on the AP. It goes live when you apply it from a
-Repairs issue, which lists each change and restarts Wi-Fi once (about a minute,
-every client is disconnected). The entities, the safety rules, the limits and
-what was tested are described in [README_WAX214.md](https://github.com/rroller/netgear/blob/main/README_WAX214.md).
+The original WAX214 can change a few Wi-Fi settings from Home Assistant with the
+`netgear_wax.set_wifi` service: switch a network on or off per band, hide its
+name, rename it, set a new WPA2 password and set the transmit power. One call
+stages everything and applies it with a single Wi-Fi restart (about a minute,
+every client is disconnected). Two more services discard pending changes and
+start saved ones. The fields, the safety rules, the limits and what was tested
+are described in [README_WAX214.md](https://github.com/rroller/netgear/blob/main/README_WAX214.md).
 
 **Both revisions have owner-reported hardware validation:**
 

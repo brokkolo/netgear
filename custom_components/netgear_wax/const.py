@@ -28,9 +28,7 @@ SWITCH = "switch"
 UPDATE = "update"
 BUTTON = "button"
 DEVICE_TRACKER = "device_tracker"
-TEXT = "text"
-SELECT = "select"
-PLATFORMS = [BINARY_SENSOR, SENSOR, SWITCH, UPDATE, BUTTON, DEVICE_TRACKER, TEXT, SELECT]
+PLATFORMS = [BINARY_SENSOR, SENSOR, SWITCH, UPDATE, BUTTON, DEVICE_TRACKER]
 
 # Configuration and options
 CONF_TRACKED_CLIENTS = "tracked_clients"

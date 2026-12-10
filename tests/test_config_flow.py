@@ -182,12 +182,9 @@ async def test_read_only_options_hide_unsupported_controls(tmp_path, family):
     flow.handler = entry.entry_id
     result = await flow.async_step_init()
     fields = result["data_schema"]({})
-    hidden = {"binary_sensor", "button", "switch", "text", "select", "update", "firmware_notifications", "firmware_interval"}
-    if family == "wax214":
-        # The original WAX214 supports a restart button, switches (LEDs, SSIDs), SSID name boxes and power scales, nothing else.
-        assert {"button", "switch", "text", "select"} <= fields.keys()
-        hidden -= {"button", "switch", "text", "select"}
-    assert not hidden & fields.keys()
+    assert not {"binary_sensor", "update", "firmware_notifications", "firmware_interval"} & fields.keys()
+    assert ("switch" in fields) is (family == "wax214")
+    assert ("button" in fields) is (family == "wax214")
     assert {"sensor", "device_tracker", "clients_interval", "status_interval"} <= fields.keys()
     saved = await flow.async_step_user({**fields, "status_interval": 600, "clients_interval": 600})
     assert saved["type"] == "create_entry"

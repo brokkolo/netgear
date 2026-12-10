@@ -198,25 +198,16 @@ async def test_unsupported_controls_are_hidden_for_both_revisions():
     from custom_components.netgear_wax.update import async_setup_entry as updates
     from custom_components.netgear_wax.switch import async_setup_entry as switches
     from custom_components.netgear_wax.wax_metrics import LED_NAMES
-    from tests.test_wax_ssid import AP
-    from custom_components.netgear_wax.wax_ssid import parse_ssid_config
     for cls in (NetgearWax214Client, NetgearWax214V2Client):
-        client = make_client(cls=cls)
-        if cls is NetgearWax214Client:
-            client.async_ssid_config = AsyncMock(return_value=parse_ssid_config(AP))
-        coordinator = SimpleNamespace(client=client, get_device_name=lambda: "AP", get_mac=lambda: "00:11:22:33:44:55")
+        coordinator = SimpleNamespace(client=make_client(cls=cls), get_device_name=lambda: "AP", get_mac=lambda: "00:11:22:33:44:55")
         hass = SimpleNamespace(data={DOMAIN: {"entry": coordinator}})
         for setup in (buttons, updates, switches):
             add = Mock()
             await setup(hass, SimpleNamespace(entry_id="entry"), add)
             if setup is switches and cls is NetgearWax214Client:
-                # The verified LED switches and one staging switch per SSID profile and band, all
-                # disabled by default; no firmware controls and no V2-style SSID control switches.
+                # Only the verified LED switches, disabled by default; no SSID or firmware controls.
                 [entities] = add.call_args.args
-                assert [entity.unique_id for entity in entities] == (
-                    [f"00:11:22:33:44:55_led_{led}" for led in LED_NAMES]
-                    + [f"00:11:22:33:44:55_ssid_{band}_{number}" for number in range(1, 5) for band in "01"]
-                    + [f"00:11:22:33:44:55_ssid_hidden_{number}" for number in range(1, 5)])
+                assert [entity.unique_id for entity in entities] == [f"00:11:22:33:44:55_led_{led}" for led in LED_NAMES]
                 assert not any(entity.entity_registry_enabled_default for entity in entities)
             elif setup is buttons and cls is NetgearWax214Client:
                 # Only the restart button, disabled by default; the page's factory-reset button is never exposed.

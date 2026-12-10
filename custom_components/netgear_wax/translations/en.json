@@ -86,8 +86,6 @@
           "clients_interval": "Connected clients interval (seconds)",
           "firmware_interval": "Firmware check interval (seconds)",
           "button": "Reboot button enabled",
-          "text": "SSID name and password entities enabled",
-          "select": "Transmit power entities enabled",
           "firmware_notifications": "Firmware bell notifications enabled",
           "device_tracker": "Client presence tracking enabled",
           "tracked_clients": "Clients to track (select or enter MAC addresses)",
@@ -103,76 +101,60 @@
       "already_tracked": "This client is already selected on another integration entry. Configure each client once; all APs contribute sightings."
     }
   },
-  "issues": {
-    "pending_changes": {
-      "title": "{count} change(s) waiting to be applied on {name}",
-      "fix_flow": {
-        "step": {
-          "review": {
-            "title": "Changes waiting to be applied",
-            "description": "**{count} change(s)** are waiting on the access point and are not active yet (read at {read_at}).\n\n{note}\n\n**What will change**\n{changes}{extras_block}\n\n**Please note**\n{warnings}",
-            "menu_options": {
-              "apply": "Apply now",
-              "discard": "Discard",
-              "refresh": "Refresh (read the access point again)",
-              "cancel": "Cancel (leave them waiting)"
-            }
-          },
-          "apply": {
-            "title": "Apply these changes?",
-            "description": "**{count} change(s)**, read at {read_at}.\n\n**What will change**\n{changes}{extras_block}\n\n**Please note**\n{warnings}\n\nPress Submit to apply them now."
-          },
-          "discard": {
-            "title": "Discard these changes?",
-            "description": "**{count} change(s)**, read at {read_at}.\n\n**What will be thrown away**\n{changes}{extras_block}\n\nNothing will change on the access point."
-          }
+  "services": {
+    "set_wifi": {
+      "name": "Change Wi-Fi settings",
+      "description": "Changes one SSID profile and/or the transmit power of an original WAX214 and applies everything with a single Wi-Fi restart: every client is disconnected for about a minute. Refuses when the access point already has changes waiting that this integration did not make.",
+      "fields": {
+        "profile": {
+          "name": "SSID profile",
+          "description": "The SSID profile number (as on the access point's Wireless page). Needed for name, password, hidden and enable."
         },
-        "progress": {
-          "applying": "Applying the changes and restarting Wi-Fi.",
-          "activating": "Restarting Wi-Fi to start the saved changes."
+        "name": {
+          "name": "Network name",
+          "description": "New name for both bands of the profile."
         },
-        "abort": {
-          "nothing_pending": "There are no pending changes any more.",
-          "cancelled": "Nothing was changed. The changes are still waiting.",
-          "read_failed": "The access point could not be read. Try again in a moment.",
-          "discard_failed": "The changes could not be discarded: {error}",
-          "apply_failed": "The changes could not be confirmed: {error}. Check the access point before trying again.",
-          "activate_failed": "The changes could not be started: {error}. Check the access point before trying again."
+        "password": {
+          "name": "Password",
+          "description": "New WPA2 password (8 to 63 characters) for both bands. Not stored or logged. Only WPA2 profiles are supported."
+        },
+        "hidden": {
+          "name": "Hidden",
+          "description": "Hide (on) or show (off) the network name."
+        },
+        "enable_2_4ghz": {
+          "name": "Enable on 2.4 GHz",
+          "description": "Switch the profile on or off on 2.4 GHz."
+        },
+        "enable_5ghz": {
+          "name": "Enable on 5 GHz",
+          "description": "Switch the profile on or off on 5 GHz."
+        },
+        "power_2_4ghz": {
+          "name": "Power 2.4 GHz",
+          "description": "Transmit power of the 2.4 GHz radio."
+        },
+        "power_5ghz": {
+          "name": "Power 5 GHz",
+          "description": "Transmit power of the 5 GHz radio."
         }
       }
     },
-    "committed_not_active": {
-      "title": "Saved changes are not running on {name}",
-      "fix_flow": {
-        "step": {
-          "review": {
-            "title": "Saved changes are not running",
-            "description": "Some changes were saved on the access point, but the restart that starts them did not complete, so it is still running the old settings. They would switch on by themselves at the next Wi-Fi restart or power cut.\n\n**Saved but not running**\n{changes}",
-            "menu_options": {
-              "activate": "Activate now (restart Wi-Fi)",
-              "dismiss": "They are already running (clear this reminder)",
-              "cancel": "Cancel (leave things as they are)"
-            }
-          },
-          "activate": {
-            "title": "Activate the saved changes?",
-            "description": "**These saved changes will start**\n{changes}\n\nThe access point restarts its Wi-Fi now: every client is disconnected. Press Submit to start them."
-          },
-          "dismiss": {
-            "title": "Clear this reminder?",
-            "description": "Use this only if you know the saved changes are already running. Nothing is sent to the access point."
-          }
-        },
-        "progress": {
-          "activating": "Restarting Wi-Fi to start the saved changes.",
-          "applying": "Applying the changes and restarting Wi-Fi."
-        },
-        "abort": {
-          "nothing_to_activate": "Nothing is waiting to be started.",
-          "cancelled": "Nothing was changed. The reminder stays.",
-          "activate_failed": "The changes could not be started: {error}. Check the access point before trying again.",
-          "apply_failed": "The changes could not be confirmed: {error}. Check the access point before trying again."
-        }
+    "discard_pending_changes": {
+      "name": "Discard pending changes",
+      "description": "Throws away every change that is staged on the access point and not applied. This includes changes made in its own web page."
+    },
+    "activate_saved_changes": {
+      "name": "Start saved changes",
+      "description": "Restarts Wi-Fi to start changes that were saved but did not start because an apply did not finish."
+    }
+  },
+  "selector": {
+    "power": {
+      "options": {
+        "full": "Full",
+        "half": "Half",
+        "quarter": "Quarter"
       }
     }
   }
