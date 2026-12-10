@@ -107,6 +107,8 @@ def _extender_sensors(coordinator, entry) -> List[SensorEntity]:
             NetgearExtenderSensor(coordinator, entry, f"{band} clients", radio(band, "clients"), icon="mdi:devices"),
             NetgearExtenderSensor(coordinator, entry, f"{band} network name", radio(band, "ssid"),
                                   state_class=None, icon="mdi:wifi"),
+            NetgearExtenderSensor(coordinator, entry, f"{band} guest network name", radio(band, "guest_ssid"),
+                                  state_class=None, icon="mdi:wifi-star"),
             NetgearExtenderSensor(coordinator, entry, f"{band} security", radio(band, "security"),
                                   state_class=None, icon="mdi:wifi-lock"),
         ])

@@ -274,6 +274,7 @@ class NetgearEax15Client(NetgearClient):
                 uplink_channel=_number(uplink.get("leaf_channel")),
                 uplink_connected=str(uplink.get("connection_status")) == "1",
                 ssid=self._ssids[radio][0],
+                guest_ssid=self._ssids[radio][1],
                 security=_text((info.get("ap_info") or {}).get("security_type")),
                 broadcasting=str((info.get("ap_info") or {}).get("wireless_ap")).lower() == "on",
                 guest_enabled=str((info.get("guest_info") or {}).get("wireless_ap")).lower() == "on",

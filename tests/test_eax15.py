@@ -240,7 +240,7 @@ async def test_extender_sensors_exist_and_are_off_by_default():
     added = []
     await sensor_platform.async_setup_entry(hass, SimpleNamespace(entry_id="entry"), added.extend)
     extra = [entity for entity in added if isinstance(entity, sensor_platform.NetgearExtenderSensor)]
-    assert len(extra) == 10
+    assert len(extra) == 12
     assert not any(entity.entity_registry_enabled_default for entity in extra)
     value = lambda suffix: next(entity.native_value for entity in extra if entity._name.endswith(suffix))
     assert value(" 5GHz uplink rate") == 204 and value(" 5GHz clients") == 1 and value(" 2.4GHz uplink rate") is None
