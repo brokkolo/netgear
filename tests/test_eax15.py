@@ -210,3 +210,35 @@ async def test_no_uptime_sensor_for_a_device_that_reports_none():
     other = Mock(spec_set=["supports_firmware", "interface_statistic_interfaces"],
                  supports_firmware=False, interface_statistic_interfaces=())
     assert "NetgearUptimeSensor" in await setup(other)
+
+
+async def test_uplink_and_client_metrics_per_band():
+    status = {**STATUS, "wifi0": {**STATUS["wifi0"], "sta_info": {"leaf_rate": "34.4", "leaf_channel": "11"}},
+              "wifi1": {**STATUS["wifi1"], "sta_info": {"signal_strength": "204", "leaf_channel": "128"}}}
+    client = make_client([LOGIN_PAGE, status, UPDATE_OK, DEVICES, UPDATE_OK, DEVICES], [{"status": "1"}])
+    await client.async_get_state()
+    await client.async_get_wireless_clients([])
+    assert client.metrics["radios"] == {
+        "2.4GHz": {"uplink_rate": 34.4, "uplink_channel": 11, "clients": 2},
+        "5GHz": {"uplink_rate": 204, "uplink_channel": 128, "clients": 1},
+    }
+
+
+async def test_extender_sensors_exist_and_are_off_by_default():
+    from types import SimpleNamespace
+
+    from custom_components.netgear_wax import sensor as sensor_platform
+    from custom_components.netgear_wax.const import DOMAIN
+
+    client = make_client()
+    client.metrics["radios"]["5GHz"] = {"uplink_rate": 204, "uplink_channel": 128, "clients": 1}
+    coordinator = Mock(client=client)
+    coordinator.get_stats.return_value = None
+    hass = SimpleNamespace(data={DOMAIN: {"entry": coordinator}})
+    added = []
+    await sensor_platform.async_setup_entry(hass, SimpleNamespace(entry_id="entry"), added.extend)
+    extra = [entity for entity in added if isinstance(entity, sensor_platform.NetgearExtenderSensor)]
+    assert len(extra) == 6
+    assert not any(entity.entity_registry_enabled_default for entity in extra)
+    value = lambda suffix: next(entity.native_value for entity in extra if entity._name.endswith(suffix))
+    assert value(" 5GHz uplink rate") == 204 and value(" 5GHz clients") == 1 and value(" 2.4GHz uplink rate") is None

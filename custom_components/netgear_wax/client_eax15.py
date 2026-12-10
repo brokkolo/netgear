@@ -28,6 +28,7 @@ _MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}")
 _FORM_HEADERS = {"Content-Type": "application/json; charset=UTF-8"}
 # Radio keys follow the extender's own status JSON: wifi0 is 2.4 GHz, wifi1 is 5 GHz.
 _RADIOS = ("wifi0", "wifi1")
+_BANDS = {"wifi0": "2.4GHz", "wifi1": "5GHz"}
 
 
 class _SessionExpired(Exception):
@@ -37,6 +38,14 @@ class _SessionExpired(Exception):
 def _text(value):
     """Names and SSIDs arrive HTML-escaped (``&#45;``)."""
     return unescape(value).strip() if isinstance(value, str) else ""
+
+
+def _number(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return int(number) if number.is_integer() else number
 
 
 def _known(value):
@@ -53,6 +62,7 @@ class NetgearEax15Client(NetgearClient):
     supports_reboot = False
     supports_ssid_control = False
     supports_uptime = False
+    supports_extender_metrics = True
 
     def __init__(self, username, password, address, port, session):
         self._username = username
@@ -65,6 +75,7 @@ class NetgearEax15Client(NetgearClient):
         self._mac = ""
         self._ssids = {}
         self._client_count = None
+        self.metrics = {"radios": {band: {} for band in _BANDS.values()}}
 
     async def _request(self, path, data=None, login=False):
         url = self._base_url.join(URL(path, encoded=True))
@@ -185,6 +196,11 @@ class NetgearEax15Client(NetgearClient):
             info = info if isinstance(info, dict) else {}
             self._ssids[radio] = (_text((info.get("ap_info") or {}).get("ssid")),
                                   _text((info.get("guest_info") or {}).get("ssid")))
+            uplink = info.get("sta_info") if isinstance(info.get("sta_info"), dict) else {}
+            self.metrics["radios"][_BANDS[radio]].update(
+                uplink_rate=_number(uplink.get("leaf_rate", uplink.get("signal_strength"))),
+                uplink_channel=_number(uplink.get("leaf_channel")),
+            )
         return status
 
     async def _read_devices(self):
@@ -246,6 +262,8 @@ class NetgearEax15Client(NetgearClient):
                     operating_system=_known(station.get("deviceModel")), mode="guest" if guest else "",
                 )
         self._client_count = len(clients)
+        for radio, band in _BANDS.items():
+            self.metrics["radios"][band]["clients"] = sum(1 for client in clients.values() if client.radio == radio)
         if self._state is not None:
             self._state.total_number_of_devices = self._client_count
         return list(clients.values())
