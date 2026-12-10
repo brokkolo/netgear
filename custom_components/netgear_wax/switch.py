@@ -152,6 +152,8 @@ class NetgearGuestSwitch(NetgearBaseEntity, SwitchEntity):
         except (aiohttp.ClientError, ValueError, TimeoutError) as error:
             raise HomeAssistantError(f"Guest network change failed: {error}") from error
         self.async_write_ha_state()
+        # Let the guest binary sensors catch up now instead of at the next regular refresh.
+        await self._coordinator.async_request_refresh()
 
 
 class NetgearSsidStagingSwitch(StagedSettingEntity, NetgearBaseEntity, SwitchEntity):

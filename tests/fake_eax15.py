@@ -80,7 +80,7 @@ class FakeEax15:
 
     @web.middleware
     async def _middleware(self, request, handler):
-        if self.now < self.down_until:
+        if self.now < self.down_until and not request.path.startswith("/_sim/"):
             request.protocol.force_close()
             raise web.HTTPServiceUnavailable()
         self._apply_due()

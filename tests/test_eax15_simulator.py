@@ -155,3 +155,29 @@ async def test_the_simulator_refuses_a_malformed_guest_form(sim):
                                          data={"submit_flag": "guest_network", "wifiAPMode": "1"},
                                          headers={"Cookie": "; ".join(f"{k}={v}" for k, v in client._cookies.items())})
     assert "incomplete form" in await request.text()
+
+
+async def test_a_guest_switch_asks_for_a_refresh_after_a_change(sim):
+    """Through the real switch entity: the change is made, then the coordinator is asked to refresh."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from custom_components.netgear_wax import switch as switch_platform
+    from custom_components.netgear_wax.const import DOMAIN
+    import asyncio
+
+    client = client_for(sim)
+    await client.async_get_state()
+    coordinator = Mock(client=client, _update_lock=asyncio.Lock(), async_request_refresh=AsyncMock())
+    coordinator.get_device_name.return_value = "EAX15"
+    coordinator.get_mac.return_value = "00:11:22:33:44:04"
+    hass = SimpleNamespace(data={DOMAIN: {"entry": coordinator}})
+    added = []
+    await switch_platform.async_setup_entry(hass, SimpleNamespace(entry_id="entry"), added.extend)
+    guest = next(entity for entity in added if entity.unique_id.endswith("guest_wifi_5GHz"))
+    guest.async_write_ha_state = Mock()
+    with sleep_advancing(sim):
+        await guest.async_turn_on()
+    assert sim.guest["5g"]["ap"] is True
+    coordinator.async_request_refresh.assert_awaited_once()
+    guest.async_write_ha_state.assert_called_once()
