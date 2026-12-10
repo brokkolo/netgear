@@ -445,8 +445,10 @@ Block or allow one client with the `netgear_wax.set_client_access` service
 access control on blocks nobody by itself. The service needs access control to be
 on for that network, re-sends every other entry unchanged, and confirms the
 result. A client must be connected to be added to the list, and the list is
-limited by the extender (about 64 entries). What a block does to a device that
-is already connected was not verified.
+limited by the extender (about 64 entries). On one unit, blocking a connected
+laptop made the extender drop it within a couple of minutes, after which it
+connected to another access point. Blocked clients that are no longer connected
+stay in the extender's list but are not reported as connected clients.
 
 Not exposed: changing the main Wi-Fi (name, passphrase, security), firmware
 updates, and the extender's other pages. The firmware reports no uptime and no

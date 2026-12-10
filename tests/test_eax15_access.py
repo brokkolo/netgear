@@ -307,3 +307,21 @@ async def test_the_guest_wifi_service_refuses_other_devices_and_hides_the_passph
     with patch.object(services.dr, "async_get", return_value=registry), pytest.raises(HomeAssistantError) as error:
         await services.async_set_guest_wifi(hass, SimpleNamespace(data={"device_id": ["device-1"], "band": "5GHz", "password": "secret-pass-1"}))
     assert "secret-pass-1" not in str(error.value)
+
+
+async def test_a_blocked_client_that_is_no_longer_connected_is_not_listed_as_connected(sim):
+    sim.offline_blocked = {"AA:BB:CC:00:00:09": "Old&nbsp;tablet"}
+    sim.deny = {"AA:BB:CC:00:00:09"}
+    client = client_for(sim)
+    await client.async_get_state()
+    clients = await client.async_get_wireless_clients(("2.4GHz", "5GHz"))
+    assert {entry.mac_address for entry in clients} == {"aa:bb:cc:00:00:01", "aa:bb:cc:00:00:02"}
+    assert client._client_count == 2
+
+
+async def test_a_blocked_client_that_is_still_connected_stays_listed(sim):
+    sim.deny = {"AA:BB:CC:00:00:01"}
+    client = client_for(sim)
+    await client.async_get_state()
+    clients = await client.async_get_wireless_clients(("2.4GHz", "5GHz"))
+    assert "aa:bb:cc:00:00:01" in {entry.mac_address for entry in clients}

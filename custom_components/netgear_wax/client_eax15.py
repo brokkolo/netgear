@@ -330,6 +330,9 @@ class NetgearEax15Client(NetgearClient):
                 try:
                     five_ghz = int(station.get("channel")) > 14
                 except (TypeError, ValueError):
+                    if str(station.get("block")) == "1" and not str(station.get("ifname") or "").strip():
+                        # A blocked client that is not connected: the extender keeps it in its list.
+                        continue
                     five_ghz = str(station.get("ifname", "")).startswith("wl1")
                 radio = _RADIOS[1 if five_ghz else 0]
                 ssid = self._ssids.get(radio, ("", ""))[1 if guest else 0]
