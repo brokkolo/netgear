@@ -409,7 +409,8 @@ other session first if you want to keep it.
 Read-only entities (new ones are **disabled by default**; enable what you want):
 
 - Per band (2.4 GHz and 5 GHz): uplink rate and channel, uplink connected,
-  network name, security, broadcasting, guest network on, and client count.
+  network name, guest network name, security, broadcasting, guest network on,
+  and client count.
 - Connected clients, with the usual presence tracking.
 - Whether access control is on, for the main and the guest network.
 
@@ -427,6 +428,16 @@ Controls, all **disabled by default**:
 - **Reboot** button. The extender restarts and disconnects its clients for a
   couple of minutes. The command is never retried automatically. The page's
   neighbouring factory-reset and backup actions are never used.
+
+Change a guest network's name and/or passphrase with the
+`netgear_wax.set_guest_wifi` service (target the extender device, then give
+`band` and `name`, `password` or both). The whole guest form is re-saved with
+only those values replaced, and the result is confirmed by re-reading the
+extender's guest page. Names must be 1 to 32 and passphrases 8 to 63 printable
+ASCII characters, without backslash, quote, backtick or angle brackets, and a
+guest name must differ from the main network names. The passphrase is never
+stored in an entity or written to the log; the extender applies the change for
+up to about 30 seconds and guests on that band have to rejoin.
 
 Block or allow one client with the `netgear_wax.set_client_access` service
 (target the extender device, then give `mac_address`, `blocked` and optionally
