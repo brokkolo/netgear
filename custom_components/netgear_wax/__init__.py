@@ -25,6 +25,7 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 
 from .client import NetgearClient, NetgearAuthenticationError, Stat, WirelessClient
 from .client_names import normalize_mac, useful_name
+from .client_eax15 import NetgearEax15Client
 from .client_wac104 import NetgearWac104Client
 from .client_wax220 import NetgearWax220Client
 from .client_wax214 import NetgearWax214Client, NetgearWax214V2Client
@@ -203,13 +204,13 @@ class NetgearDataUpdateCoordinator(DataUpdateCoordinator):
         """Initialize"""
         # TODO: Support multiple clients here
         self._device_type = device_type
-        client_class = {"wac104": NetgearWac104Client, "wax220": NetgearWax220Client, "wax214": NetgearWax214Client, "wax214v2": NetgearWax214V2Client}.get(device_type, NetgearWaxClient)
+        client_class = {"wac104": NetgearWac104Client, "wax220": NetgearWax220Client, "wax214": NetgearWax214Client, "wax214v2": NetgearWax214V2Client, "eax15": NetgearEax15Client}.get(device_type, NetgearWaxClient)
         # CGI/LuCI clients manage exact cookie values themselves. A shared jar
         # would quote JWTs again and could mix sessions for APs on one hostname.
         session = (async_create_clientsession(hass, verify_ssl=False, auto_cleanup=False, cookie_jar=DummyCookieJar())
-                   if device_type in ("wax220", "wax214", "wax214v2")
+                   if device_type in ("wax220", "wax214", "wax214v2", "eax15")
                    else async_get_clientsession(hass, verify_ssl=False))
-        self._owned_session = session if device_type in ("wax220", "wax214", "wax214v2") else None
+        self._owned_session = session if device_type in ("wax220", "wax214", "wax214v2", "eax15") else None
         self.client: NetgearClient = client_class(username, password, address, port, session)
         options = options or {}
         self._update_lock = asyncio.Lock()

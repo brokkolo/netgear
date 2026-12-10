@@ -1,0 +1,255 @@
+"""Read-only EAX15 (AX1800 WiFi mesh extender) management adapter.
+
+The extender serves a small HTTP-only UI.  Sign-in is a form POST with a
+base64-encoded user name and password; data is read from JSON endpoints that
+the stock pages use themselves (``refresh_status.aspx``, ``refresh_dev.aspx``).
+Nothing here writes to the extender except signing in and out.
+"""
+
+import base64
+import json
+import logging
+import re
+from html import unescape
+from urllib.parse import urlencode
+
+import aiohttp
+from yarl import URL
+
+from .client import DeviceState, NetgearAuthenticationError, NetgearClient, WirelessClient
+from .client_names import normalize_mac
+from .client_wax220 import NetgearSessionBusyError
+
+_LOGGER = logging.getLogger(__name__)
+
+_MAX_BODY = 1048576
+_MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}")
+# The stock UI posts url-encoded bodies but labels them as JSON.
+_FORM_HEADERS = {"Content-Type": "application/json; charset=UTF-8"}
+# Radio keys follow the extender's own status JSON: wifi0 is 2.4 GHz, wifi1 is 5 GHz.
+_RADIOS = ("wifi0", "wifi1")
+
+
+class _SessionExpired(Exception):
+    """The extender sent the login page instead of data."""
+
+
+def _text(value):
+    """Names and SSIDs arrive HTML-escaped (``&#45;``)."""
+    return unescape(value).strip() if isinstance(value, str) else ""
+
+
+def _known(value):
+    value = _text(value)
+    return "" if value.lower() == "unknown" else value
+
+
+class NetgearEax15Client(NetgearClient):
+    """Read the stock HTTP UI of an EAX15; no settings are changed."""
+
+    model_name = "EAX15"
+
+    supports_firmware = False
+    supports_reboot = False
+    supports_ssid_control = False
+
+    def __init__(self, username, password, address, port, session):
+        self._username = username
+        self._password = password
+        self._base_url = URL.build(scheme="http", host=address, port=int(port))
+        self._session = session
+        self._cookies = {}
+        self._logged_in = False
+        self._state = None
+        self._mac = ""
+        self._ssids = {}
+        self._client_count = None
+
+    async def _request(self, path, data=None, login=False):
+        url = self._base_url.join(URL(path, encoded=True))
+        if url.origin() != self._base_url.origin() or url.user is not None:
+            raise ValueError("EAX15 request points outside the selected device")
+        kwargs = {"allow_redirects": False, "timeout": aiohttp.ClientTimeout(total=10)}
+        headers = {"Referer": str(self._base_url.join(URL("/login.html")))}
+        if self._cookies:
+            if any(not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name)
+                   or not re.fullmatch(r"[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]*", value)
+                   for name, value in self._cookies.items()):
+                raise ValueError("Invalid EAX15 session cookie")
+            headers["Cookie"] = "; ".join(f"{name}={value}" for name, value in self._cookies.items())
+        if data is not None:
+            headers.update(_FORM_HEADERS)
+            kwargs["data"] = urlencode(data)
+        kwargs["headers"] = headers
+        method = self._session.get if data is None else self._session.post
+        async with method(url, **kwargs) as response:
+            self._cookies.update({name: morsel.value for name, morsel in response.cookies.items()})
+            if response.status in (401, 403):
+                if self._logged_in:
+                    raise _SessionExpired
+                raise NetgearAuthenticationError("EAX15 rejected authentication")
+            if response.status in (301, 302, 303, 307, 308):
+                if self._logged_in and not login:
+                    raise _SessionExpired
+                raise ValueError("Unexpected EAX15 redirect")
+            response.raise_for_status()
+            body = bytearray()
+            while len(body) <= _MAX_BODY:
+                chunk = await response.content.read(min(8192, _MAX_BODY + 1 - len(body)))
+                if not chunk:
+                    break
+                body.extend(chunk)
+            if len(body) > _MAX_BODY:
+                raise ValueError("EAX15 response exceeded size limit")
+            document = body.decode("utf-8-sig", errors="replace")
+            if not login and len(document) < 400 and "login.html" in document:
+                raise _SessionExpired
+            return document
+
+    async def _json(self, path):
+        document = await self._request(path)
+        try:
+            result = json.loads(document)
+        except ValueError as error:
+            raise ValueError("EAX15 returned data that is not JSON") from error
+        if not isinstance(result, dict):
+            raise ValueError("EAX15 returned unexpected data")
+        return result
+
+    async def async_login(self):
+        self._logged_in = False
+        self._cookies.clear()
+        page = await self._request("/login.html", login=True)
+        form = re.search(r"<form\b[^>]*\bid=[\"']loginForm[\"'][^>]*>", page, re.I)
+        action = re.search(r"\baction=[\"']([^\"'<>]+)[\"']", form[0], re.I) if form else None
+        if not action:
+            raise ValueError("EAX15 login page is missing its form")
+        # The form action carries a space before "timestamp"; browsers encode it.
+        target = unescape(action[1]).strip().replace(" ", "%20")
+        encode = lambda value: base64.b64encode(value.encode()).decode()
+        # No multiLogin flag: a second administrator is reported, not evicted.
+        result = json.loads(await self._request(target, data={
+            "submit_flag": "login", "email": encode(self._username), "password": encode(self._password),
+            "hid_remember_me": "",
+        }, login=True))
+        if not isinstance(result, dict):
+            raise ValueError("Unexpected EAX15 login response")
+        if "confirm" in result:
+            raise NetgearSessionBusyError("EAX15 already has an administrator session; log out of its web UI")
+        if str(result.get("status")) != "1":
+            raise NetgearAuthenticationError("EAX15 rejected credentials")
+        self._logged_in = True
+
+    async def _authenticated_read(self, operation):
+        if not self._logged_in:
+            await self.async_login()
+        try:
+            return await operation()
+        except _SessionExpired:
+            await self.async_login()
+            try:
+                return await operation()
+            except _SessionExpired as error:
+                self._logged_in = False
+                raise ValueError("EAX15 session could not be established") from error
+
+    async def async_logout(self):
+        if not self._logged_in:
+            return
+        try:
+            page = await self._request("/status.htm")
+            stamp = re.search(r"\$\.TS\s*=\s*\"(\d+)\"", page)
+            if stamp:
+                await self._request(f"/admin.cgi?/logout.html%20timestamp={stamp[1]}", data={"submit_flag": "logout"})
+        except (_SessionExpired, aiohttp.ClientError, ValueError, TimeoutError):
+            pass
+        finally:
+            self._logged_in = False
+            self._cookies.clear()
+
+    async def async_get_state(self, check_firmware=False):
+        return await self._authenticated_read(self._read_state)
+
+    async def _read_status(self):
+        status = await self._json("/refresh_status.aspx")
+        version = status.get("version")
+        if not isinstance(version, dict):
+            raise ValueError("EAX15 status is missing version information")
+        if version.get("hardware_version") != self.model_name:
+            raise ValueError(f"The selected device is not an {self.model_name}")
+        self._ssids = {}
+        for radio in _RADIOS:
+            info = status.get(radio)
+            info = info if isinstance(info, dict) else {}
+            self._ssids[radio] = (_text((info.get("ap_info") or {}).get("ssid")),
+                                  _text((info.get("guest_info") or {}).get("ssid")))
+        return status
+
+    async def _read_devices(self):
+        # The page asks the extender to refresh its table first.
+        update = await self._json("/update_dev.aspx")
+        if str(update.get("status")) != "1":
+            raise ValueError("EAX15 could not refresh its device list")
+        return await self._json("/refresh_dev.aspx")
+
+    async def _read_state(self):
+        status = await self._read_status()
+        if not self._mac:
+            extenders = (await self._read_devices()).get("extender")
+            macs = [normalize_mac(item.get("mac", "")) for item in extenders if isinstance(item, dict)] if isinstance(extenders, list) else []
+            self._mac = next((mac for mac in macs if _MAC.fullmatch(mac)), "")
+        firmware = str(status["version"].get("firmware_version") or "").strip()
+        if not self._mac or not firmware:
+            raise ValueError("EAX15 status is missing device identity")
+        self._state = DeviceState(
+            model=self.model_name, device_name=self.model_name, serial_number="",
+            mac_address=self._mac, firmware_version=firmware,
+            total_number_of_devices=self._client_count, stats={},
+        )
+        return self._state
+
+    async def async_get_ssids(self):
+        return []
+
+    async def async_get_wireless_clients(self, radios):
+        return await self._authenticated_read(self._read_clients)
+
+    async def _read_clients(self):
+        if not self._ssids:
+            await self._read_status()
+        return self._parse_clients(await self._read_devices())
+
+    def _parse_clients(self, result):
+        clients = {}
+        for key, guest in (("wifi", False), ("wifi_guest", True)):
+            stations = result.get(key)
+            if not isinstance(stations, list):
+                raise ValueError("EAX15 device list is incomplete")
+            for station in stations:
+                if not isinstance(station, dict):
+                    raise ValueError("EAX15 client record is invalid")
+                mac = normalize_mac(station.get("mac", ""))
+                if not _MAC.fullmatch(mac):
+                    raise ValueError("EAX15 client MAC is invalid")
+                try:
+                    five_ghz = int(station.get("channel")) > 14
+                except (TypeError, ValueError):
+                    five_ghz = str(station.get("ifname", "")).startswith("wl1")
+                radio = _RADIOS[1 if five_ghz else 0]
+                ssid = self._ssids.get(radio, ("", ""))[1 if guest else 0]
+                ip_address = _known(station.get("ip"))
+                clients[mac] = WirelessClient(
+                    mac_address=mac, ip_address="" if ip_address in ("0.0.0.0", "::") else ip_address,
+                    hostname=_known(station.get("name")), ssid=ssid, radio=radio,
+                    operating_system=_known(station.get("deviceModel")), mode="guest" if guest else "",
+                )
+        self._client_count = len(clients)
+        if self._state is not None:
+            self._state.total_number_of_devices = self._client_count
+        return list(clients.values())
+
+    async def async_enable_ssid(self, ssids, enable):
+        raise NotImplementedError("EAX15 SSID controls are not supported")
+
+    async def check_for_firmware_updates(self):
+        """Firmware checks are not supported by this adapter."""
