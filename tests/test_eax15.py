@@ -119,12 +119,12 @@ async def test_login_page_without_form_never_sends_password():
     client._session.post.assert_not_called()
 
 
-async def test_login_form_pointing_to_another_host_is_refused():
+async def test_login_form_naming_another_host_still_posts_to_the_selected_device():
     page = '<form id="loginForm" action="http://203.0.113.9/admin.cgi?/start.htm timestamp=1"></form>'
-    client = make_client([page])
-    with pytest.raises(ValueError, match="outside"):
-        await client.async_login()
-    client._session.post.assert_not_called()
+    client = make_client([page], [{"status": "1"}])
+    await client.async_login()
+    (call,) = client._session.post.call_args_list
+    assert str(call.args[0]) == "http://192.0.2.20/admin.cgi?/start.htm%20timestamp=1"
 
 
 async def test_wrong_model_is_rejected():

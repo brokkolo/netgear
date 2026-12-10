@@ -1,0 +1,157 @@
+"""The real EAX15 client against a simulated extender: login rules, timeouts, writes, apply delay, restart."""
+from unittest.mock import patch
+
+import aiohttp
+import pytest
+import pytest_asyncio
+from aiohttp.test_utils import TestServer
+
+from custom_components.netgear_wax.client import NetgearAuthenticationError
+from custom_components.netgear_wax.client_eax15 import NetgearEax15Client
+from custom_components.netgear_wax.client_wax220 import NetgearSessionBusyError
+from tests.fake_eax15 import FakeEax15
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest_asyncio.fixture
+async def sim():
+    fake = FakeEax15()
+    server = TestServer(fake.app)
+    await server.start_server()
+    fake.server = server
+    fake.sessions = []
+    yield fake
+    for session in fake.sessions:
+        await session.close()
+    await server.close()
+
+
+def client_for(sim, password=None):
+    session = aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+    sim.sessions.append(session)
+    return NetgearEax15Client("admin", password or sim.password, "127.0.0.1", sim.server.port, session)
+
+
+def sleep_advancing(sim):
+    async def sleep(seconds):
+        sim.now += seconds
+    return patch("custom_components.netgear_wax.client_eax15.asyncio.sleep", sleep)
+
+
+async def test_state_and_clients_from_a_logged_in_session(sim):
+    client = client_for(sim)
+    state = await client.async_get_state()
+    assert (state.model, state.firmware_version, state.mac_address) == ("EAX15", "V1.0.3.36", "00:11:22:33:44:04")
+    clients = {c.mac_address: c for c in await client.async_get_wireless_clients([])}
+    assert clients["aa:bb:cc:00:00:01"].ssid == "Office-home" and clients["aa:bb:cc:00:00:02"].radio == "wifi1"
+    assert client.metrics["radios"]["5GHz"]["uplink_rate"] == 204.2
+    assert sim.logins == 1
+
+
+async def test_wrong_password_is_an_authentication_error(sim):
+    with pytest.raises(NetgearAuthenticationError):
+        await client_for(sim, "wrong").async_get_state()
+
+
+async def test_a_second_administrator_is_reported_not_evicted(sim):
+    first = client_for(sim)
+    await first.async_login()
+    with pytest.raises(NetgearSessionBusyError):
+        await client_for(sim).async_login()
+    assert sim.session is not None and sim.logins == 1  # the first session survived
+
+
+async def test_an_idle_timeout_is_recovered_with_one_new_login(sim):
+    client = client_for(sim)
+    await client.async_get_state()
+    sim.now += sim.idle_timeout + 1
+    await client.async_get_wireless_clients([])
+    assert sim.logins == 2
+
+
+async def test_logout_frees_the_single_session(sim):
+    first = client_for(sim)
+    await first.async_login()
+    await first.async_logout()
+    await client_for(sim).async_login()
+    assert sim.logins == 2
+
+
+@pytest.mark.parametrize("on", [False, True])
+async def test_led_command_reaches_the_extender_and_stays_assumed(sim, on):
+    client = client_for(sim)
+    await client.async_set_led("status", on)
+    assert sim.led_on is on and sim.leds_posted[-1]["hid_led_on"] == ("1" if on else "0")
+    assert client.leds == {"status": on} and client.leds_assumed is True
+
+
+async def test_a_reported_led_state_is_used_when_the_extender_has_one(sim):
+    sim.reports_led = True
+    client = client_for(sim)
+    await client.async_set_led("status", False)
+    assert client.leds == {"status": False} and client.leds_assumed is False
+
+
+async def test_guest_network_on_then_off_through_the_real_form(sim):
+    client = client_for(sim)
+    with sleep_advancing(sim):
+        await client.async_set_guest("2.4GHz", True)
+        assert sim.guest["24"]["ap"] is True and sim.guest["5g"]["ap"] is False
+        assert client.metrics["radios"]["2.4GHz"]["guest_enabled"] is True
+        await client.async_set_guest("5GHz", True)
+        assert sim.guest["24"]["ap"] is True and sim.guest["5g"]["ap"] is True  # the other band is kept
+        await client.async_set_guest("2.4GHz", False)
+    assert sim.guest["24"]["ap"] is False and sim.guest["5g"]["ap"] is True
+    # Names and passphrases are re-sent unchanged.
+    assert sim.guest["24"]["ssid"] == "Guest_EXT" and sim.guest["24"]["password"] == "guest-pass-24"
+    assert len(sim.guest_posts) == 3 and all(len(post) in (77, 78) for post in sim.guest_posts)
+
+
+async def test_guest_change_waits_for_the_extender_to_apply_it(sim):
+    sim.apply_wait = 20
+    client = client_for(sim)
+    waited = []
+
+    async def sleep(seconds):
+        waited.append(seconds)
+        sim.now += seconds
+
+    with patch("custom_components.netgear_wax.client_eax15.asyncio.sleep", sleep):
+        await client.async_set_guest("5GHz", True)
+    assert waited[0] == 20 and sim.guest["5g"]["ap"] is True
+
+
+async def test_an_open_guest_network_is_never_switched_on(sim):
+    sim.guest["24"]["sec"] = "1"
+    with sleep_advancing(sim), pytest.raises(ValueError, match="without WPA2/WPA3"):
+        await client_for(sim).async_set_guest("2.4GHz", True)
+    assert sim.guest_posts == []
+
+
+async def test_guest_already_in_the_requested_state_writes_nothing(sim):
+    with sleep_advancing(sim):
+        await client_for(sim).async_set_guest("2.4GHz", False)
+    assert sim.guest_posts == []
+
+
+async def test_reboot_drops_the_session_and_the_client_recovers_afterwards(sim):
+    client = client_for(sim)
+    await client.async_get_state()
+    await client.async_reboot()
+    assert sim.reboots == 1 and not client._logged_in
+    with pytest.raises((aiohttp.ClientError, ValueError)):
+        await client.async_get_state()  # still restarting
+    sim.now += sim.reboot_seconds + 1
+    assert (await client.async_get_state()).firmware_version == "V1.0.3.36"
+    assert sim.reboots == 1  # never replayed
+
+
+async def test_the_simulator_refuses_a_malformed_guest_form(sim):
+    """The simulator is only useful if it is strict: an incomplete save is rejected like the real page's would be."""
+    client = client_for(sim)
+    await client.async_login()
+    request = await client._session.post(client._base_url.join(client._base_url.__class__("/wifi.cgi?/guestNetwork.htm")),
+                                         data={"submit_flag": "guest_network", "wifiAPMode": "1"},
+                                         headers={"Cookie": "; ".join(f"{k}={v}" for k, v in client._cookies.items())})
+    assert "incomplete form" in await request.text()

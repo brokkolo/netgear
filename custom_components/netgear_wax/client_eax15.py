@@ -197,7 +197,9 @@ class NetgearEax15Client(NetgearClient):
         if not action:
             raise ValueError("EAX15 login page is missing its form")
         # The form action carries a space before "timestamp"; browsers encode it.
-        target = unescape(action[1]).strip().replace(" ", "%20")
+        # Only its path and query are used: the post always goes to the device that was selected, whatever
+        # host (usually the extender's own IP) the page names.
+        target = URL(unescape(action[1]).strip().replace(" ", "%20"), encoded=True).raw_path_qs
         encode = lambda value: base64.b64encode(value.encode()).decode()
         # No multiLogin flag: a second administrator is reported, not evicted.
         result = json.loads(await self._request(target, data={
