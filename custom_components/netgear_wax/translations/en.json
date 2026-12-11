@@ -71,7 +71,7 @@
       "scan_cancelled": "The access point scan was cancelled."
     },
     "progress": {
-      "scan": "Scanning {subnet} for supported access points…"
+      "scan": "Scanning {subnet} for supported access points\u2026"
     }
   },
   "options": {
@@ -196,6 +196,10 @@
       "name": "Block or allow a client",
       "description": "Puts a connected client on an extender's block list, or takes it off. Access control must already be switched on at the extender; this never changes it.",
       "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The access point or extender to use."
+        },
         "mac_address": {
           "name": "MAC address",
           "description": "The client's MAC address. To block it, it must be connected to the extender."
@@ -214,6 +218,10 @@
       "name": "Change guest Wi-Fi name or passphrase",
       "description": "Changes the name and/or passphrase of one band's guest network on an extender. Guests connected to that band have to rejoin. The guest name must differ from the main network names.",
       "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The access point or extender to use."
+        },
         "band": {
           "name": "Band",
           "description": "The band whose guest network is changed."
