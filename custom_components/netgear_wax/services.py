@@ -54,13 +54,27 @@ SET_WIFI_SCHEMA = vol.All(
 DEVICE_SCHEMA = vol.Schema(_DEVICE)
 
 
+def _device_entry_ids(hass, registry, device):
+    """Ids of this integration's config entries the device belongs to.
+
+    Asks the registry which devices each entry owns instead of reading the deprecated
+    ``DeviceEntry.config_entries``; a device shared with another integration still counts.
+    """
+    if device is None:
+        return ()
+    return tuple(
+        entry_id for entry_id in hass.data.get(DOMAIN, {})
+        if any(owned.id == device.id for owned in dr.async_entries_for_config_entry(registry, entry_id))
+    )
+
+
 def _coordinators(hass, device_ids, attribute, message="This device does not support this service"):
     registry = dr.async_get(hass)
     coordinators = []
     for device_id in device_ids:
         device = registry.async_get(device_id)
         found = None
-        for entry_id in (device.config_entries if device else ()):
+        for entry_id in _device_entry_ids(hass, registry, device):
             candidate = hass.data.get(DOMAIN, {}).get(entry_id)
             if getattr(getattr(candidate, "client", None), attribute, False) is True:
                 found = candidate
@@ -129,7 +143,7 @@ async def async_set_client_access(hass: HomeAssistant, call: ServiceCall) -> Non
     for device_id in call.data["device_id"]:
         device = registry.async_get(device_id)
         found = None
-        for entry_id in (device.config_entries if device else ()):
+        for entry_id in _device_entry_ids(hass, registry, device):
             candidate = hass.data.get(DOMAIN, {}).get(entry_id)
             if getattr(getattr(candidate, "client", None), "supports_client_access", False) is True:
                 found = candidate
