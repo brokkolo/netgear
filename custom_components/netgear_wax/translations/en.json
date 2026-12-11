@@ -106,6 +106,10 @@
       "name": "Change Wi-Fi settings",
       "description": "Changes one SSID profile and/or the transmit power of an original WAX214 and applies everything with a single Wi-Fi restart: every client is disconnected for about a minute. Refuses when the access point already has changes waiting that this integration did not make.",
       "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The access point or extender to use."
+        },
         "profile": {
           "name": "SSID profile",
           "description": "The SSID profile number (as on the access point's Wireless page). Needed for name, password, hidden and enable."
@@ -142,11 +146,23 @@
     },
     "discard_pending_changes": {
       "name": "Discard pending changes",
-      "description": "Throws away every change that is staged on the access point and not applied. This includes changes made in its own web page."
+      "description": "Throws away every change that is staged on the access point and not applied. This includes changes made in its own web page.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The access point or extender to use."
+        }
+      }
     },
     "activate_saved_changes": {
       "name": "Start saved changes",
-      "description": "Restarts Wi-Fi to start changes that were saved but did not start because an apply did not finish."
+      "description": "Restarts Wi-Fi to start changes that were saved but did not start because an apply did not finish.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The access point or extender to use."
+        }
+      }
     }
   },
   "selector": {

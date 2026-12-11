@@ -2,10 +2,14 @@
 # https://developers.home-assistant.io/docs/dev_101_services/
 
 set_wifi:
-  target:
-    device:
-      integration: netgear_wax
   fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          multiple: true
+          filter:
+            integration: netgear_wax
     profile:
       example: 1
       selector:
@@ -14,45 +18,53 @@ set_wifi:
           max: 8
           mode: box
     name:
-      example: "Guest"
+      example: Guest
       selector:
-        text:
+        text: null
     password:
       selector:
         text:
           type: password
     hidden:
       selector:
-        boolean:
+        boolean: null
     enable_2_4ghz:
       selector:
-        boolean:
+        boolean: null
     enable_5ghz:
       selector:
-        boolean:
+        boolean: null
     power_2_4ghz:
       selector:
         select:
           translation_key: power
           options:
-            - full
-            - half
-            - quarter
+          - full
+          - half
+          - quarter
     power_5ghz:
       selector:
         select:
           translation_key: power
           options:
-            - full
-            - half
-            - quarter
-
+          - full
+          - half
+          - quarter
 discard_pending_changes:
-  target:
-    device:
-      integration: netgear_wax
-
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          multiple: true
+          filter:
+            integration: netgear_wax
 activate_saved_changes:
-  target:
-    device:
-      integration: netgear_wax
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          multiple: true
+          filter:
+            integration: netgear_wax
