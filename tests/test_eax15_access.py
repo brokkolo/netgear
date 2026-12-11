@@ -417,3 +417,22 @@ async def test_the_access_control_metrics_are_unknown_when_the_flags_are_missing
     await client.async_get_state()
     await client.async_get_wireless_clients(("2.4GHz", "5GHz"))
     assert client.metrics["access_control"] == {"main": True, "guest": None}
+
+
+async def test_the_guest_wifi_service_accepts_both_bands_and_passes_it_on():
+    client = SimpleNamespace(supports_guest_control=True, async_set_guest_wifi=AsyncMock())
+    hass, coordinator, registry = make_hass(client)
+    data = services.SET_GUEST_WIFI_SCHEMA({"device_id": "device-1", "band": "both", "name": "OneGuest"})
+    with patch.object(services.dr, "async_get", return_value=registry):
+        await services.async_set_guest_wifi(hass, SimpleNamespace(data=data))
+    client.async_set_guest_wifi.assert_awaited_once_with("both", "OneGuest", None)
+
+
+def test_the_band_choices_of_the_guest_service_match_in_schema_and_yaml():
+    import pathlib
+    import yaml
+    base = pathlib.Path(services.__file__).parent
+    options = yaml.safe_load((base / "services.yaml").read_text())["set_guest_wifi"]["fields"]["band"]["selector"]["select"]["options"]
+    assert options == ["2.4GHz", "5GHz", "both"]
+    for band in options:
+        services.SET_GUEST_WIFI_SCHEMA({"device_id": "d", "band": band, "name": "x"})

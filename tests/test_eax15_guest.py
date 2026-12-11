@@ -245,3 +245,34 @@ def test_an_open_guest_network_is_not_given_a_name_or_passphrase_change():
     _, values = parse_page(page(sec="1"))
     with pytest.raises(GuestFormError, match="WPA2/WPA3"):
         build_post(values, "2.4GHz", None, "Visitors")
+
+
+# --- both bands in one change ----------------------------------------------------------------------------------------
+
+def test_both_bands_get_the_same_name_and_passphrase_in_one_post():
+    _, values = parse_page(page())
+    post = dict(build_post(values, "both", None, "OneGuest", "shared-pass-123"))
+    assert post["wifi2GHzSSID"] == post["ssid"] == "OneGuest" and post["wifi5GHzSSID"] == post["ssid_5g"] == "OneGuest"
+    assert post["wifi2GHzPassword"] == post["wifi5GHzPassword"] == "shared-pass-123"
+    assert post["passphrase"] == post["verify_pwd"] == post["passphrase_5g"] == post["verify_pwd_5g"] == "shared-pass-123"
+    assert post["wifiAPMode"] == "1" and post["wifiAPMode5g"] == "1"  # on/off untouched
+    assert [name for name, _ in build_post(values, "both", None, "OneGuest")] == STOCK_NAMES
+
+
+def test_one_band_still_changes_only_its_own_slot():
+    _, values = parse_page(page())
+    post = dict(build_post(values, "5GHz", None, "OnlyFive", "five-pass-1234"))
+    assert post["wifi5GHzSSID"] == "OnlyFive" and post["wifi2GHzSSID"] == "Guest_EXT"
+    assert post["wifi2GHzPassword"] == "guestpass"
+
+
+def test_both_bands_are_refused_when_either_has_no_wpa2_security():
+    _, values = parse_page(page(sec5="1"))
+    with pytest.raises(GuestFormError, match="WPA2/WPA3"):
+        build_post(values, "both", None, "OneGuest")
+
+
+def test_an_unknown_band_is_still_refused():
+    _, values = parse_page(page())
+    with pytest.raises(GuestFormError, match="Unknown"):
+        build_post(values, "6GHz", None, "x-name")

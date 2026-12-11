@@ -406,3 +406,26 @@ async def test_setting_the_led_with_no_readback_shows_the_command():
     client = make_client([LOGIN_PAGE, LED_PAGE, LED_EMPTY], [{"status": "1"}, {"status": "1"}])
     await client.async_set_led("status", False)
     assert client.leds == {"status": False} and client.leds_assumed is True
+
+
+# --- HTTP on port 80, HTTPS on port 443 ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("port,scheme", [(80, "http"), ("80", "http"), (443, "https"), ("443", "https"), (8080, "http")])
+def test_port_443_means_https_and_every_other_port_http(port, scheme):
+    client = NetgearEax15Client("admin", "not-a-real-password", "192.0.2.20", port, Mock())
+    assert client._base_url.scheme == scheme and client._base_url.port == int(port)
+
+
+async def test_requests_go_to_the_https_origin_when_the_port_is_443():
+    session = Mock()
+    context = AsyncMock()
+    result = Mock(status=200, headers={})
+    result.cookies = SimpleCookie()
+    result.content.read = AsyncMock(side_effect=[b'{"x": 1}', b""])
+    context.__aenter__.return_value = result
+    session.get = Mock(return_value=context)
+    client = NetgearEax15Client("admin", "not-a-real-password", "192.0.2.20", 443, session)
+    await client._request("/refresh_status.aspx", login=True)
+    url = session.get.call_args.args[0]
+    assert str(url) == "https://192.0.2.20/refresh_status.aspx"
+    assert session.get.call_args.kwargs["headers"]["Referer"] == "https://192.0.2.20/login.html"

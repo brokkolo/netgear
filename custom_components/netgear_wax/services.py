@@ -24,7 +24,7 @@ SERVICE_SET_GUEST_WIFI = "set_guest_wifi"
 SET_GUEST_WIFI_SCHEMA = vol.All(
     vol.Schema({
         vol.Required("device_id"): vol.All(cv.ensure_list, [cv.string]),
-        vol.Required("band"): vol.In(["2.4GHz", "5GHz"]),
+        vol.Required("band"): vol.In(["2.4GHz", "5GHz", "both"]),
         vol.Optional("name"): cv.string,
         vol.Optional("password"): cv.string,
     }),
