@@ -414,6 +414,8 @@ Read-only entities (new ones are **disabled by default**; enable what you want):
 - Per band (2.4 GHz and 5 GHz): uplink rate and channel, uplink connected,
   network name, guest network name, security, broadcasting, guest network on,
   and client count.
+- Client signal: the average signal of the connected clients in dBm, with each
+  client's own reading in the `clients` attribute (not recorded in history).
 - Connected clients, with the usual presence tracking.
 - Whether access control is on, for the main and the guest network.
 

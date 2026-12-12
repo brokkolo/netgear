@@ -49,6 +49,12 @@ def _text(value):
     return unescape(value).strip() if isinstance(value, str) else ""
 
 
+def _dbm(value):
+    """Parse the extender's "-47dbm" signal text; None when it is missing or not a real reading."""
+    match = re.fullmatch(r"\s*(-\d+)\s*(?:dbm)?\s*", str(value), re.IGNORECASE)
+    return int(match.group(1)) if match else None
+
+
 def _number(value):
     try:
         number = float(value)
@@ -324,6 +330,7 @@ class NetgearEax15Client(NetgearClient):
 
     def _parse_clients(self, result):
         clients = {}
+        signals = {}
         for key, guest in (("wifi", False), ("wifi_guest", True)):
             stations = result.get(key)
             if not isinstance(stations, list):
@@ -349,7 +356,9 @@ class NetgearEax15Client(NetgearClient):
                     hostname=_known(station.get("name")), ssid=ssid, radio=radio,
                     operating_system=_known(station.get("deviceModel")), mode="guest" if guest else "",
                 )
+                signals[mac] = {"band": _BANDS[radio], "ssid": ssid, "rssi": _dbm(station.get("signal"))}
         self._client_count = len(clients)
+        self.metrics["clients"] = signals
         self.metrics["access_control"] = {
             "main": _flag(result.get("acl_on"), "1", "0"),
             "guest": _flag(result.get("acl_on_guest"), "1", "0"),

@@ -7,7 +7,7 @@ import aiohttp
 import pytest
 
 from custom_components.netgear_wax.client import NetgearAuthenticationError
-from custom_components.netgear_wax.client_eax15 import NetgearEax15Client
+from custom_components.netgear_wax.client_eax15 import NetgearEax15Client, _dbm
 from custom_components.netgear_wax.client_wax220 import NetgearSessionBusyError
 
 pytestmark = pytest.mark.asyncio
@@ -244,6 +244,41 @@ async def test_extender_sensors_exist_and_are_off_by_default():
     assert not any(entity.entity_registry_enabled_default for entity in extra)
     value = lambda suffix: next(entity.native_value for entity in extra if entity._name.endswith(suffix))
     assert value(" 5GHz uplink rate") == 204 and value(" 5GHz clients") == 1 and value(" 2.4GHz uplink rate") is None
+
+
+async def test_client_signal_sensor_reports_each_clients_signal():
+    from types import SimpleNamespace
+
+    from custom_components.netgear_wax import sensor as sensor_platform
+    from custom_components.netgear_wax.const import DOMAIN
+
+    devices = {**DEVICES, "wifi": [{**DEVICES["wifi"][0], "signal": "-47dbm"},
+                                   {**DEVICES["wifi"][1], "signal": ""}]}
+    client = make_client([LOGIN_PAGE, STATUS, UPDATE_OK, devices, UPDATE_OK, devices], [{"status": "1"}])
+    await client.async_get_state()
+    clients = await client.async_get_wireless_clients([])
+    coordinator = Mock(client=client)
+    coordinator.get_stats.return_value = None
+    coordinator.get_wireless_clients.return_value = clients
+    added = []
+    await sensor_platform.async_setup_entry(
+        SimpleNamespace(data={DOMAIN: {"entry": coordinator}}), SimpleNamespace(entry_id="entry"), added.extend)
+    (sensor,) = [e for e in added if isinstance(e, sensor_platform.NetgearClientSignalSensor)]
+
+    assert not sensor.entity_registry_enabled_default
+    attributes = sensor.extra_state_attributes["clients"]
+    assert attributes["aa:bb:cc:00:00:01"] == {"band": "2.4GHz", "ssid": "Office-home", "rssi": -47,
+                                               "hostname": "Phone-1"}
+    assert attributes["aa:bb:cc:00:00:02"]["rssi"] is None  # no reading is not zero
+    values = [c["rssi"] for c in attributes.values() if c["rssi"] is not None]
+    assert sensor.native_value == round(sum(values) / len(values))
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("-47dbm", -47), ("-60 dBm", -60), ("-51", -51), ("0dbm", None), ("", None), (None, None), ("unknown", None),
+])
+def test_signal_text_parsing(text, expected):
+    assert _dbm(text) == expected
 
 
 LED_PAGE = (
